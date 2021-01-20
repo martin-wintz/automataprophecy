@@ -25,10 +25,10 @@
 		<ul>
 		  {% for post in site.posts %}
 		    <li class="post">
-		        <h2 class="post-header"><a href="{{ post.url }}">{{ post.title }}</a></h2>
+		        <h2 class="post-header"><a href="{{ post.url | remove: '.html' }}">{{ post.title }}</a></h2>
 		        <div class="post-date">{{post.date | date: "%B %d, %Y" }}</div>
 		        {{post.excerpt  | truncatewords:75 }}
-		        <div class="continue-reading"><a href="{{ post.url }}">Continue reading...</a></div>
+		        <div class="continue-reading"><a href="{{ post.url | remove: '.html' }}">Continue reading...</a></div>
 				<hr class="mt-5 mb-5"/>
 		    </li>
 		  {% endfor %}
