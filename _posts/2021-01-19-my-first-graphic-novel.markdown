@@ -40,7 +40,7 @@ I knew that I wanted detailed, painterly backgrounds, since the story is set in 
 
 As for the characters, my reasoning behind modeling the style off of animation (rather than other comics) is that animated characters are designed to be as efficient to draw as possible, since they need to be re-drawn thousands of times. At the same time, it’s a style that is familiar and appealing to many people, since animation is very popular. Therefore, I decided to leverage the same techniques animators use: a consistent line quality, simple outfits and just a subtle indication of clothing folds, and one or maybe two layers of block shadows. Since the story is a serious one with mature themes, I kept the proportions fairly realistic and not overly stylized.
 
-After making the first dozen panels this way, I have high confidence that this will be a very efficient art style with decent results. The faster I can make these panels, the more story I can get to my audience! I do find the art is currently a little stiff, but I actually think that has more to do with my skill than with these design decisions. Over time, I am certain that the art will improve as I grow as an artist. I was, after all, just a programmer until two years ago.
+After making the first dozen panels this way, I have high confidence that this will be a very efficient art style with decent results. The faster I can make these panels, the more story I can get to my audience! I do find the art is currently a little stiff, but I actually think that has more to do with my skill than with these design decisions. Over time, I am certain that the art will improve as I grow as an artist.
 
 What’s Next
 ---
