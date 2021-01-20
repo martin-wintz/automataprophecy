@@ -7,7 +7,7 @@ categories: jekyll update
 
 From the cave paintings of prehistory to the blockbuster films and TV series of the 21st century, visual storytelling has always been one of the defining activities of our species. Comics require a tiny fraction of the labor demanded by the fully moving image, and therefore have the potential to be a much more egalitarian medium. With nothing more than marks on a canvas, even a single person can create entire worlds, populate them with characters, and immerse their readers in a story. 
 
-I feel extremely fortunate to have the financial support to be able to devote myself to this endeavor full time. Although this is my first time doing something like this, and I’m sure the work will be highly imperfect, I hope I can create something that will entertain and move people. In any case, I’m looking at the long game—if it all goes according to plan, I might be able to make something that’s truly good in a decade or so.
+I feel extremely fortunate to be able to devote myself to this endeavor full time for the foreseeable future. Although this is my first time doing something like this, and I’m sure the work will be highly imperfect, I hope I can create something that will entertain and move people. In any case, I’m looking at the long game—if it all goes according to plan, I might be able to make something that’s truly good in a decade or so.
 
 The Story
 ---
