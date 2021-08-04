@@ -63,20 +63,6 @@ jobs:
           root: ./
           paths:
             - _site
-  deploy_staging:
-    <<: *defaults
-    docker:
-      - image: circleci/python:3.6.3
-    environment:
-      S3_BUCKET_NAME: automataprophecy-staging
-      CLOUD_FRONT_DIST_ID: E2WO1SNW3CA2NZ
-    steps:
-      - attach_workspace:
-          at: ./
-      - *install_awscli
-      - *add_aws_credentials
-      - *deploy_to_s3
-      - *clear_cloudfront_cache
   deploy_production:
     <<: *defaults
     docker:
@@ -96,16 +82,10 @@ workflows:
   test-deploy:
     jobs:
       - build
-      - deploy_staging:
+      - deploy_production:
           requires:
             - build
-          filters:
-            branches:
-              only: master
       - confirm_deploy:
           type: approval
           requires:
             - deploy_staging
-      - deploy_production:
-          requires:
-            - confirm_deploy
