@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>The Door</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0d0a14; color: #e8e2f4; font-family: system-ui, sans-serif; }
+      canvas { position: fixed; inset: 0; pointer-events: none; }
+      #ui { position: fixed; inset: 0; z-index: 1; display: grid; place-content: center; text-align: center; gap: 18px; padding: 16px; }
+      h1 { font-weight: 300; letter-spacing: 0.3em; margin: 0; }
+      p { max-width: 34ch; margin: 0 auto; line-height: 1.5; opacity: 0.8; }
+      button { font: inherit; font-size: 1.3rem; padding: 14px 36px; border-radius: 999px; border: 1px solid #9fe8ff;
+               background: transparent; color: #9fe8ff; cursor: pointer; justify-self: center; }
+      button:disabled { opacity: 0.4; cursor: default; }
+      #status { font-size: 0.9rem; opacity: 0.6; }
+      #tutorial-row { display: flex; gap: 10px; align-items: center; justify-content: center; font-size: 1.05rem; cursor: pointer; }
+      #tutorial { width: 22px; height: 22px; accent-color: #9fe8ff; }
+      body.presenting #ui { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="ui">
+      <h1>THE DOOR</h1>
+      <p>Clear a couple of meters in front of you. Look down. Grab what you find (trigger, grip, or pinch) and pull.</p>
+      <label id="tutorial-row"><input type="checkbox" id="tutorial" /> Show hints for first-timers</label>
+      <button id="enter" disabled>Checking…</button>
+      <div id="status"></div>
+    </div>
+    <script type="module">
+      if (new URLSearchParams(location.search).has('emulate')) {
+        const { XRDevice, metaQuest3 } = await import('iwer');
+        const device = new XRDevice(metaQuest3);
+        device.installRuntime({ forceInstall: true });
+        window.xrDevice = device;
+      }
+      await import('/src/main.js');
+    </script>
+  </body>
+</html>

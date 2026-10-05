@@ -1,0 +1,21 @@
+{
+  "name": "quest-door",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "vite",
+    "http": "vite --mode http",
+    "build": "vite build"
+  },
+  "keywords": [],
+  "type": "module",
+  "dependencies": {
+    "three": "^0.186.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "iwer": "^2.5.0",
+    "vite": "^8.3.2"
+  }
+}
