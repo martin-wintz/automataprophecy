@@ -61,17 +61,19 @@ export function createCloset() {
   const shelfMat = reg(new THREE.MeshLambertMaterial({ map: tex, color: 0x8a6448, emissive: 0x2a1a0c }));
   const brassMat = reg(new THREE.MeshStandardMaterial({ color: 0xd4a94c, metalness: 0.8, roughness: 0.35 }));
 
-  // walls, floor, ceiling: inside faces of a box with the doorway face removed
-  const geo = new THREE.BoxGeometry(DOOR_W, DOOR_H, DEPTH);
+  // walls, floor, ceiling: inside faces of a box with the doorway face removed. It's a bit wider
+  // and taller than the doorway so its walls tuck behind the frame instead of lining up with the
+  // stencil edge and the posts' inner faces (which z-fought and flickered).
+  const geo = new THREE.BoxGeometry(DOOR_W + 0.08, DOOR_H + 0.06, DEPTH);
   const front = geo.groups[5]; // -Z face sits in the doorway
   const idx = geo.index.array;
   geo.setIndex([...idx.slice(0, front.start), ...idx.slice(front.start + front.count)]);
   geo.clearGroups();
-  geo.translate(0, DOOR_H / 2, DEPTH / 2);
+  geo.translate(0, (DOOR_H + 0.06) / 2 - 0.01, DEPTH / 2);
   group.add(new THREE.Mesh(geo, wallMat));
 
   // shelf with a couple of boxes
-  const shelf = new THREE.Mesh(new THREE.BoxGeometry(DOOR_W, 0.025, 0.4), shelfMat);
+  const shelf = new THREE.Mesh(new THREE.BoxGeometry(DOOR_W + 0.08, 0.025, 0.4), shelfMat);
   shelf.position.set(0, 1.62, DEPTH - 0.2);
   group.add(shelf);
   const boxMat = reg(new THREE.MeshLambertMaterial({ color: 0x5a6f8a }));

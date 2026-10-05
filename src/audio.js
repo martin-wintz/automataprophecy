@@ -144,6 +144,7 @@ export class Sfx {
     src.stop(t + 0.45);
     this.tone(1174.7, 0.04, 1.2);
   }
+  rattle() { if (!this.ctx) return; [0, 70, 150].forEach((d) => setTimeout(() => this.burst(1100, 'bandpass', 0.35, 0.06, 4), d)); }
   scrape() { this.burst(900, 'bandpass', 0.25, 0.2, 2); }
   shimmer() {
     if (!this.ctx) return;

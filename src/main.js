@@ -135,6 +135,13 @@ function press(g) {
   if (state.phase === 'risen') {
     for (let k = 0; k < 2; k++) {
       if (p.distanceTo(door.knobWorld(k, _b)) < 0.16) {
+        // The door only opens from its "front": your room's side while outside, the world's side
+        // while inside. Walk around the back and it's locked.
+        if (state.lastSide !== (state.inside ? -1 : 1)) {
+          haptic(g, 0.5, 30);
+          sfx.rattle();
+          return;
+        }
         g.holding = 'door';
         state.grabOffset = state.angle - pointAngle(p);
         haptic(g, 0.3, 40);
@@ -167,7 +174,7 @@ function takeGun(g) {
   gun.group.traverse((o) => { o.renderOrder = 0; });
   g.grip.add(gun.group);
   gun.group.position.set(0, 0, 0);
-  gun.group.rotation.set(0, 0, 0);
+  gun.group.rotation.set(-1.4, 0, 0); // tip the barrel down to sit along the controller; aiming still uses the pointer ray
   haptic(g, 0.8, 150);
   sfx.shimmer();
 }
