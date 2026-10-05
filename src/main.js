@@ -69,6 +69,7 @@ const grabbers = [0, 1].map((i) => {
     hand: renderer.xr.getHand(i),
     source: null,
     pressed: 0,
+    grabOffset: 0, // handle height or door angle relative to the grab point
     holding: null,
     hasGun: false,
     aiming: false,
@@ -80,7 +81,7 @@ const grabbers = [0, 1].map((i) => {
   g.hand.add(g.handModel);
   scene.add(g.controller, g.grip, g.hand);
   g.controller.addEventListener('connected', (e) => { g.source = e.data; });
-  g.controller.addEventListener('disconnected', () => { g.source = null; release(g); });
+  g.controller.addEventListener('disconnected', () => { g.source = null; g.pressed = 0; release(g); });
   const down = () => { if (g.pressed++ === 0) press(g); };
   const up = () => { g.pressed = Math.max(0, g.pressed - 1); if (g.pressed === 0) release(g); };
   g.controller.addEventListener('selectstart', down);
@@ -99,7 +100,7 @@ function grabPoint(g, out) {
     tip.getWorldPosition(out);
     return out.add(thumb.getWorldPosition(_b)).multiplyScalar(0.5);
   }
-  return g.grip.getWorldPosition(out);
+  return (g.source?.hand ? g.controller : g.grip).getWorldPosition(out);
 }
 
 function haptic(g, intensity, ms) {
@@ -116,7 +117,6 @@ const state = {
   inside: false,
   lastSide: 1,
   frames: 0,
-  grabOffset: 0,
   closet: false, // the doorway shows the closet instead of your room
   gunTaken: false,
 };
@@ -127,7 +127,7 @@ function press(g) {
   const p = grabPoint(g, _a);
   if (state.phase === 'buried' && p.distanceTo(door.handleWorld(_b)) < 0.2) {
     g.holding = 'handle';
-    state.grabOffset = p.y - state.lift;
+    g.grabOffset = p.y - state.lift;
     haptic(g, 0.4, 60);
     sfx.scrape();
     return;
@@ -143,7 +143,7 @@ function press(g) {
           return;
         }
         g.holding = 'door';
-        state.grabOffset = state.angle - pointAngle(p);
+        g.grabOffset = state.angle - pointAngle(p);
         haptic(g, 0.3, 40);
         sfx.clunk();
         return;
@@ -172,11 +172,19 @@ function takeGun(g) {
   g.hasGun = true;
   closet.removeMaterials(gun.materials);
   gun.group.traverse((o) => { o.renderOrder = 0; });
-  g.grip.add(gun.group);
-  gun.group.position.set(0, 0, 0);
-  gun.group.rotation.set(-1.4, 0, 0); // tip the barrel down to sit along the controller; aiming still uses the pointer ray
+  holdGun(g);
   haptic(g, 0.8, 150);
   sfx.shimmer();
+}
+
+// Controllers: the gun sits in the grip, tipped down along the controller body (aiming still uses
+// the pointer ray). Hands: three.js never updates the grip, so follow the pointer pose instead.
+function holdGun(g) {
+  const parent = g.source?.hand ? g.controller : g.grip;
+  if (gun.group.parent === parent) return;
+  parent.add(gun.group);
+  gun.group.position.set(0, 0, 0);
+  gun.group.rotation.set(parent === g.grip ? -1.4 : 0, 0, 0);
 }
 
 function returnGun() {
@@ -219,10 +227,13 @@ function placeDoor() {
   door.root.position.set(head.x + fwd.x * 1.3, 0, head.z + fwd.z * 1.3);
   door.root.rotation.y = Math.atan2(-fwd.x, -fwd.z); // local +Z faces the user
   door.root.updateMatrixWorld(true);
+  door.root.visible = true;
   state.phase = 'buried';
 }
 
 function reset() {
+  door.root.position.set(0, 0, 0);
+  door.root.visible = false; // until placeDoor puts it in front of you
   Object.assign(state, { phase: 'placing', lift: 0, angle: 0, angleVel: 0, inside: false, lastSide: 1, frames: 0, closet: false });
   returnGun();
   closet.group.visible = false;
@@ -250,7 +261,7 @@ const moteColors = [0x7cf0ff, 0xff8fe0, 0xb6ff9a].map((c) => new THREE.Color(c))
 
 function frame(time) {
   timer.update(time);
-  const dt = Math.min(timer.getDelta(), 0.05);
+  const dt = Math.min(Math.max(timer.getDelta(), 1e-4), 0.05); // never 0: speeds divide by it
   const t = timer.getElapsed();
   const xr = renderer.xr.isPresenting;
 
@@ -262,7 +273,7 @@ function frame(time) {
   const handGrab = grabbers.find((g) => g.holding === 'handle');
   if (state.phase === 'buried') {
     if (handGrab) {
-      const target = THREE.MathUtils.clamp(grabPoint(handGrab, _a).y - state.grabOffset, 0, TOTAL_H);
+      const target = THREE.MathUtils.clamp(grabPoint(handGrab, _a).y - handGrab.grabOffset, 0, TOTAL_H);
       const prev = state.lift;
       state.lift += (target - state.lift) * Math.min(1, dt * 10);
       const speed = Math.abs(state.lift - prev) / dt;
@@ -317,7 +328,7 @@ function frame(time) {
   const doorGrab = grabbers.find((g) => g.holding === 'door');
   const prevAngle = state.angle;
   if (risen && doorGrab) {
-    const target = THREE.MathUtils.clamp(pointAngle(grabPoint(doorGrab, _a)) + state.grabOffset, 0, MAX_ANGLE);
+    const target = THREE.MathUtils.clamp(pointAngle(grabPoint(doorGrab, _a)) + doorGrab.grabOffset, 0, MAX_ANGLE);
     state.angle += (target - state.angle) * Math.min(1, dt * 14);
     state.angleVel = (state.angle - prevAngle) / dt;
   } else if (risen) {
@@ -386,10 +397,15 @@ function frame(time) {
   }
 
   // controller / hand models only when the room is hidden (in passthrough you see your real hands)
-  const immersed = state.inside || state.closet;
+  const immersed = state.inside || state.closet || vrRoom.visible;
   for (const g of grabbers) {
     g.model.visible = g.handModel.visible = immersed;
   }
+
+  const gunHolder = grabbers.find((g) => g.hasGun);
+  if (gunHolder) holdGun(gunHolder); // input can switch between hands and controllers mid-session
+
+  vrRoom.children[0].visible = !state.inside;
 
   // teleport aiming
   const aimer = grabbers.find((g) => g.aiming);

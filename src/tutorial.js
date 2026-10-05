@@ -81,7 +81,7 @@ export function createTutorial(scene) {
         label.visible = step === 'trigger' && !!g.source;
         if (!label.visible) return;
         label.setText(g.source.hand ? ['Pinch to grab', 'thumb + index finger'] : ['Pull the trigger', 'under your index finger']);
-        g.grip.getWorldPosition(tmp);
+        (g.source.hand ? g.controller : g.grip).getWorldPosition(tmp); // three doesn't update the grip for hands
         label.position.copy(tmp).y += 0.12;
         face(label, head);
       });
