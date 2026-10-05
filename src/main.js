@@ -39,9 +39,6 @@ scene.fog = world.fog;
 const closet = createCloset();
 door.riser.add(closet.group);
 const gun = createGun();
-gun.group.traverse((o) => { o.renderOrder = 2; });
-closet.gunMount.add(gun.group);
-closet.addMaterials(gun.materials);
 
 const teleport = createTeleport();
 scene.add(teleport.group, teleport.blink);
@@ -52,10 +49,10 @@ const motes = new Particles({ count: 250, size: 0.06, drag: 0.3, wander: 0.15 })
 scene.add(dust.points, motes.points);
 
 // Stand-in room for headsets without passthrough
-const vrRoom = new THREE.Group();
-vrRoom.add(new THREE.GridHelper(20, 40, 0x555566, 0x333344));
-vrRoom.visible = false;
-scene.add(vrRoom);
+const grid = new THREE.GridHelper(20, 40, 0x555566, 0x333344);
+grid.visible = false;
+scene.add(grid);
+let vrMode = false;
 
 const sfx = new Sfx();
 
@@ -71,7 +68,6 @@ const grabbers = [0, 1].map((i) => {
     pressed: 0,
     grabOffset: 0, // handle height or door angle relative to the grab point
     holding: null,
-    hasGun: false,
     aiming: false,
     model: controllerModels.createControllerModel(renderer.xr.getControllerGrip(i)),
     handModel: null,
@@ -91,6 +87,12 @@ const grabbers = [0, 1].map((i) => {
   return g;
 });
 
+let gunHolder = null; // the grabber holding the gun, if any
+returnGun(); // onto the closet's pegs
+
+// three.js never updates the grip space for hands, so with hands use the pointer pose instead
+const anchor = (g) => (g.source?.hand ? g.controller : g.grip);
+
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 function grabPoint(g, out) {
@@ -100,7 +102,7 @@ function grabPoint(g, out) {
     tip.getWorldPosition(out);
     return out.add(thumb.getWorldPosition(_b)).multiplyScalar(0.5);
   }
-  return (g.source?.hand ? g.controller : g.grip).getWorldPosition(out);
+  return anchor(g).getWorldPosition(out);
 }
 
 function haptic(g, intensity, ms) {
@@ -109,7 +111,7 @@ function haptic(g, intensity, ms) {
 }
 
 // --- state ----------------------------------------------------------------------
-const state = {
+const initialState = () => ({
   phase: 'placing', // placing -> buried -> rising -> risen
   lift: 0,
   angle: 0,
@@ -118,8 +120,8 @@ const state = {
   lastSide: 1,
   frames: 0,
   closet: false, // the doorway shows the closet instead of your room
-  gunTaken: false,
-};
+});
+const state = initialState();
 window.__door = { state, door, world, grabbers, scene, renderer, closet, gun, teleport, tutorial };
 
 function press(g) {
@@ -150,11 +152,11 @@ function press(g) {
       }
     }
   }
-  if (state.closet && !state.gunTaken && p.distanceTo(gun.group.getWorldPosition(_b)) < 0.22) {
+  if (state.closet && !gunHolder && p.distanceTo(gun.group.getWorldPosition(_b)) < 0.22) {
     takeGun(g);
     return;
   }
-  if (g.hasGun && state.inside) g.aiming = true;
+  if (g === gunHolder && state.inside) g.aiming = true;
 }
 
 function release(g) {
@@ -168,19 +170,17 @@ function release(g) {
 }
 
 function takeGun(g) {
-  state.gunTaken = true;
-  g.hasGun = true;
-  closet.removeMaterials(gun.materials);
-  gun.group.traverse((o) => { o.renderOrder = 0; });
+  gunHolder = g;
+  closet.release(gun.group); // out of the closet's stencil role: drawn normally
   holdGun(g);
   haptic(g, 0.8, 150);
   sfx.shimmer();
 }
 
 // Controllers: the gun sits in the grip, tipped down along the controller body (aiming still uses
-// the pointer ray). Hands: three.js never updates the grip, so follow the pointer pose instead.
+// the pointer ray). Hands: it follows the pointer pose (see anchor).
 function holdGun(g) {
-  const parent = g.source?.hand ? g.controller : g.grip;
+  const parent = anchor(g);
   if (gun.group.parent === parent) return;
   parent.add(gun.group);
   gun.group.position.set(0, 0, 0);
@@ -188,13 +188,12 @@ function holdGun(g) {
 }
 
 function returnGun() {
-  for (const g of grabbers) { g.hasGun = false; g.aiming = false; }
+  for (const g of grabbers) g.aiming = false;
+  gunHolder = null;
   closet.gunMount.add(gun.group);
   gun.group.position.set(0, 0, 0);
   gun.group.rotation.set(0, 0, 0);
-  gun.group.traverse((o) => { o.renderOrder = 2; });
-  closet.addMaterials(gun.materials);
-  state.gunTaken = false;
+  closet.adopt(gun.group);
 }
 
 // Teleporting moves the world (which hangs off the door root), not you, so your real room
@@ -203,8 +202,7 @@ function teleportTo(local) {
   const off = _a.set(local.x, 0, local.z).applyQuaternion(door.root.quaternion);
   door.root.position.set(head.x - off.x, -heightAt(local.x, local.z), head.z - off.z);
   door.root.updateMatrixWorld(true);
-  door.root.worldToLocal(headLocal.copy(head));
-  state.lastSide = headLocal.z >= 0 ? 1 : -1; // don't count the jump as walking through the door
+  state.lastSide = headSide(); // don't count the jump as walking through the door
   teleport.startBlink();
   sfx.whoosh();
 }
@@ -215,7 +213,13 @@ const canLand = (p) => !(Math.abs(p.x) < 0.8 && Math.abs(p.z) < 0.9);
 // angle of a world point around the hinge, in the door's frame (0 = closed, + = swung into the world)
 function pointAngle(p) {
   const l = door.root.worldToLocal(_b.copy(p));
-  return Math.atan2(-l.z, l.x - door.hingeLocal.x);
+  return Math.atan2(-l.z, l.x + DOOR_W / 2); // the hinge is at x = -DOOR_W / 2
+}
+
+// which side of the door your head is on (+1 = your room's side); leaves the local position in headLocal
+function headSide() {
+  door.root.worldToLocal(headLocal.copy(head));
+  return headLocal.z >= 0 ? 1 : -1;
 }
 
 function placeDoor() {
@@ -234,19 +238,13 @@ function placeDoor() {
 function reset() {
   door.root.position.set(0, 0, 0);
   door.root.visible = false; // until placeDoor puts it in front of you
-  Object.assign(state, { phase: 'placing', lift: 0, angle: 0, angleVel: 0, inside: false, lastSide: 1, frames: 0, closet: false });
+  Object.assign(state, initialState());
   returnGun();
-  closet.group.visible = false;
   teleport.hide();
   dust.clear();
   motes.clear();
-  world.setInside(false);
-  door.setLift(0);
-  door.setAngle(0);
-  door.slot.visible = true;
-  door.hole.material.opacity = 0.9;
-  sfx.ambient = 0;
   sfx.rumble = 0;
+  // the rest (lift, angle, stencil roles, slot, ambience, closet) follows from state every frame
 }
 
 // --- per-frame ------------------------------------------------------------------
@@ -258,6 +256,7 @@ const tmpV = new THREE.Vector3();
 const tmpV2 = new THREE.Vector3();
 const dustColor = new THREE.Color(0xffd48a);
 const moteColors = [0x7cf0ff, 0xff8fe0, 0xb6ff9a].map((c) => new THREE.Color(c));
+let hintsLive = false; // tutorial.update runs until one call after it has finished (which hides it)
 
 function frame(time) {
   timer.update(time);
@@ -341,7 +340,7 @@ function frame(time) {
     if (state.inside) {
       // Shut yourself in and the doorway becomes a closet (with a gun in it). Once you've taken
       // the gun, shutting it again brings your room back.
-      state.closet = !state.gunTaken;
+      state.closet = !gunHolder;
       closet.group.scale.z = -state.lastSide;
     }
   }
@@ -356,9 +355,8 @@ function frame(time) {
 
   // --- portal
   const open = risen && state.angle > 0.03;
-  door.root.updateMatrixWorld();
-  door.root.worldToLocal(headLocal.copy(head));
-  const side = headLocal.z >= 0 ? 1 : -1;
+  door.root.updateWorldMatrix(true, false); // just the root: anything below updates itself when asked
+  const side = headSide();
   const inFrame = risen && state.angle > 0.35 && Math.abs(headLocal.x) < DOOR_W / 2 + 0.1 && headLocal.y < DOOR_H + 0.3;
   if (side !== state.lastSide && inFrame) {
     state.inside = !state.inside;
@@ -397,21 +395,20 @@ function frame(time) {
   }
 
   // controller / hand models only when the room is hidden (in passthrough you see your real hands)
-  const immersed = state.inside || state.closet || vrRoom.visible;
+  const immersed = state.inside || state.closet || vrMode;
   for (const g of grabbers) {
     g.model.visible = g.handModel.visible = immersed;
   }
 
-  const gunHolder = grabbers.find((g) => g.hasGun);
   if (gunHolder) holdGun(gunHolder); // input can switch between hands and controllers mid-session
 
-  vrRoom.children[0].visible = !state.inside;
+  grid.visible = vrMode && !state.inside;
 
   // teleport aiming
   const aimer = grabbers.find((g) => g.aiming);
   if (aimer && state.inside) {
     aimer.controller.getWorldPosition(_a);
-    _b.set(0, 0, -1).applyQuaternion(aimer.controller.getWorldQuaternion(new THREE.Quaternion()));
+    aimer.controller.getWorldDirection(_b).negate(); // the pointer ray is -Z
     teleport.aim(_a, _b, door.root, canLand);
   } else if (aimer) {
     aimer.aiming = false;
@@ -420,13 +417,16 @@ function frame(time) {
   gun.glowMat.opacity = aimer ? 1 : 0.55 + 0.2 * Math.sin(t * 3);
   teleport.update(dt, t, head);
 
-  tutorial.update({
-    grabbers, head, t, haptic,
-    phase: state.phase,
-    angle: state.angle,
-    handlePos: door.handleWorld(tmpV),
-    knobPos: door.knobWorld(1, tmpV2),
-  });
+  if (hintsLive) {
+    tutorial.update({
+      grabbers, anchor, head, t, haptic,
+      phase: state.phase,
+      angle: state.angle,
+      handlePos: door.handleWorld(tmpV),
+      knobPos: door.knobWorld(1, tmpV2),
+    });
+    hintsLive = tutorial.step !== 'off';
+  }
 
   sfx.ambient = state.inside ? 1 : risen ? 0.08 + Math.min(1, state.angle) * 0.5 : 0;
   sfx.update();
@@ -482,9 +482,10 @@ async function setupButton() {
       status.textContent = `Couldn't start: ${e.message}`;
       return;
     }
-    vrRoom.visible = !ar;
+    vrMode = !ar;
     reset();
     tutorial.start(tutorialBox.checked);
+    hintsLive = true;
     await renderer.xr.setSession(session);
     document.body.classList.add('presenting');
     session.addEventListener('end', () => {

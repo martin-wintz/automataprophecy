@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RENDER } from './stencil.js';
 
 // Floating text card that always faces you. Drawn on top of everything.
 function makeLabel(lines, width = 0.32) {
@@ -12,7 +13,7 @@ function makeLabel(lines, width = 0.32) {
     new THREE.PlaneGeometry(width, width / 4),
     new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, fog: false }),
   );
-  mesh.renderOrder = 50;
+  mesh.renderOrder = RENDER.UI;
   mesh.visible = false;
   let current = '';
   mesh.setText = (ls) => {
@@ -53,24 +54,20 @@ export function createTutorial(scene) {
     new THREE.ConeGeometry(0.035, 0.08, 16),
     new THREE.MeshBasicMaterial({ color: 0x9fe8ff, depthTest: false, transparent: true, fog: false }),
   );
-  arrow.renderOrder = 50;
+  arrow.renderOrder = RENDER.UI;
+  arrow.rotation.x = Math.PI; // pointing down
   arrow.visible = false;
   scene.add(...controllerLabels, hint, arrow);
 
   let step = 'off';
   let nextBuzz = 0;
-  const tmp = new THREE.Vector3();
-
-  const face = (obj, head) => {
-    obj.lookAt(head);
-  };
 
   return {
     get step() { return step; },
     start(enabled) { step = enabled ? 'trigger' : 'off'; },
     pressed() { if (step === 'trigger') step = 'handle'; },
 
-    // ctx: { grabbers, head, t, phase, angle, handlePos, knobPos, haptic }
+    // ctx: { grabbers, anchor, head, t, phase, angle, handlePos, knobPos, haptic }
     update(ctx) {
       const { grabbers, head, t } = ctx;
       if (step === 'handle' && ctx.phase !== 'buried') step = 'knob';
@@ -81,9 +78,8 @@ export function createTutorial(scene) {
         label.visible = step === 'trigger' && !!g.source;
         if (!label.visible) return;
         label.setText(g.source.hand ? ['Pinch to grab', 'thumb + index finger'] : ['Pull the trigger', 'under your index finger']);
-        (g.source.hand ? g.controller : g.grip).getWorldPosition(tmp); // three doesn't update the grip for hands
-        label.position.copy(tmp).y += 0.12;
-        face(label, head);
+        ctx.anchor(g).getWorldPosition(label.position).y += 0.12;
+        label.lookAt(head);
       });
       if (step === 'trigger' && t > nextBuzz) {
         for (const g of grabbers) if (!g.source?.hand) ctx.haptic(g, 0.3, 80);
@@ -97,15 +93,13 @@ export function createTutorial(scene) {
         hint.setText(['Grab the ring', 'and pull it up']);
         hint.position.copy(ctx.handlePos).y += 0.5;
         arrow.position.copy(ctx.handlePos).y += 0.22 + bob;
-        arrow.rotation.set(Math.PI, 0, 0); // pointing down at the ring
       } else {
         hint.setText(['Grab the knob', 'and push the door open']);
         hint.position.copy(ctx.knobPos).y += 0.3;
         hint.position.lerp(head, 0.15);
         arrow.position.copy(ctx.knobPos).y += 0.11 + bob;
-        arrow.rotation.set(Math.PI, 0, 0);
       }
-      face(hint, head);
+      hint.lookAt(head);
     },
   };
 }

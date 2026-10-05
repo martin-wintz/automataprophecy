@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { STENCIL_REF, RENDER } from './stencil.js';
 
 export const DOOR_W = 0.9;
 export const DOOR_H = 2.05;
@@ -7,6 +8,18 @@ export const DEPTH = 0.16;
 export const TOTAL_H = DOOR_H + POST;
 export const MAX_ANGLE = 1.95;
 const MASK_DEPTH = 0.4;
+export const BRASS = { color: 0xd4a94c, metalness: 0.85, roughness: 0.3 };
+
+// Box with one face removed (face = BoxGeometry group: +X, -X, +Y, -Y, +Z, -Z)
+export function openBox(w, h, d, omitFace) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const { start, count } = geo.groups[omitFace];
+  const idx = Array.from(geo.index.array);
+  idx.splice(start, count);
+  geo.setIndex(idx);
+  geo.clearGroups();
+  return geo;
+}
 
 export function woodTexture() {
   const c = document.createElement('canvas');
@@ -46,7 +59,7 @@ export function createDoor() {
   const frameMat = new THREE.MeshStandardMaterial({ color: 0x3b2a20, roughness: 0.85, map: wood, ...common });
   const panelMat = new THREE.MeshStandardMaterial({ color: 0xc9a07a, roughness: 0.7, map: wood, ...common });
   const insetMat = new THREE.MeshStandardMaterial({ color: 0x9a7050, roughness: 0.75, map: wood, ...common });
-  const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a94c, metalness: 0.85, roughness: 0.3, ...common });
+  const brassMat = new THREE.MeshStandardMaterial({ ...BRASS, ...common });
   const glowMat = new THREE.MeshBasicMaterial({
     color: 0x9fe8ff, transparent: true, opacity: 0, depthWrite: false, ...common,
   });
@@ -123,29 +136,25 @@ export function createDoor() {
       colorWrite: false,
       depthWrite: false,
       stencilWrite: true,
-      stencilRef: 1,
+      stencilRef: STENCIL_REF,
       stencilFunc: THREE.AlwaysStencilFunc,
       stencilZPass: THREE.ReplaceStencilOp,
     }),
   );
   mask.position.y = DOOR_H / 2;
-  mask.renderOrder = 1;
+  mask.renderOrder = RENDER.MASK;
   mask.visible = false;
   riser.add(mask);
 
   // Same mask as an open-fronted box extending behind the doorway, seen from inside. Used while
   // your head is in line with the doorway: as an eye pushes through, it ends up inside the box
   // instead of near-clipping a flat plane. Flip scale.z to put it on the other side.
-  const boxGeo = new THREE.BoxGeometry(DOOR_W, DOOR_H, MASK_DEPTH);
-  const front = boxGeo.groups[4]; // +Z face, which sits in the doorway
-  const idx = boxGeo.index.array;
-  boxGeo.setIndex([...idx.slice(0, front.start), ...idx.slice(front.start + front.count)]);
-  boxGeo.clearGroups();
+  const boxGeo = openBox(DOOR_W, DOOR_H, MASK_DEPTH, 4); // without the +Z face, which sits in the doorway
   boxGeo.translate(0, DOOR_H / 2, -MASK_DEPTH / 2);
   const maskBoxMat = mask.material.clone();
   maskBoxMat.side = THREE.BackSide;
   const maskBox = new THREE.Mesh(boxGeo, maskBoxMat);
-  maskBox.renderOrder = 1;
+  maskBox.renderOrder = RENDER.MASK;
   maskBox.visible = false;
   riser.add(maskBox);
 
@@ -172,16 +181,14 @@ export function createDoor() {
     slot.add(seam);
   }
   slot.position.y = 0.002;
-  slot.renderOrder = -1;
+  slot.renderOrder = RENDER.FLOOR;
   root.add(slot);
 
-  const tmp = new THREE.Vector3();
   return {
-    root, riser, pivot, handle, ring, knobs, mask, maskBox, slot, glowMat, seamMat, hole, floorClip,
+    root, riser, mask, maskBox, slot, glowMat, seamMat, hole, floorClip,
     setLift(l) { riser.position.y = l - TOTAL_H; },
     setAngle(a) { pivot.rotation.y = a; },
     handleWorld(out) { return ring.getWorldPosition(out); },
     knobWorld(i, out) { return knobs[i].getWorldPosition(out); },
-    hingeLocal: tmp.set(-DOOR_W / 2, 0, 0).clone(),
   };
 }

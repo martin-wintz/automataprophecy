@@ -73,6 +73,7 @@ export class Sfx {
     }
     this.ambLevel = 0;
     this.nextChime = 0;
+    this.targets = new Map(); // AudioParam -> last scheduled target
   }
 
   resume() { this.ctx?.resume(); }
@@ -89,6 +90,13 @@ export class Sfx {
     src.connect(f).connect(g).connect(this.master);
     src.start();
     return g;
+  }
+
+  // The setters below run every frame; only schedule a glide when the target changes.
+  glide(param, v, tc) {
+    if (this.targets.get(param) === v) return;
+    this.targets.set(param, v);
+    param.setTargetAtTime(v, this.ctx.currentTime, tc);
   }
 
   burst(freq, type, gain, dur, q = 1) {
@@ -109,6 +117,7 @@ export class Sfx {
   }
 
   tone(freq, gain, dur, type = 'sine', toVerb = true) {
+    if (!this.ctx) return;
     const t = this.ctx.currentTime;
     const o = this.ctx.createOscillator();
     o.type = type;
@@ -123,8 +132,8 @@ export class Sfx {
     o.stop(t + dur + 0.05);
   }
 
-  thud() { this.burst(180, 'lowpass', 1.2, 0.6); this.ctx && this.tone(55, 0.5, 0.5, 'sine', false); }
-  clunk() { this.burst(1400, 'bandpass', 0.6, 0.12, 3); this.ctx && this.tone(110, 0.3, 0.15, 'triangle', false); }
+  thud() { this.burst(180, 'lowpass', 1.2, 0.6); this.tone(55, 0.5, 0.5, 'sine', false); }
+  clunk() { this.burst(1400, 'bandpass', 0.6, 0.12, 3); this.tone(110, 0.3, 0.15, 'triangle', false); }
   whoosh() {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
@@ -151,19 +160,21 @@ export class Sfx {
     [587.3, 740, 880, 1174.7, 1480].forEach((f, i) => setTimeout(() => this.tone(f, 0.06, 2.5), i * 90));
   }
 
-  set rumble(v) { this.rumbleGain && this.rumbleGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05); }
+  set rumble(v) { if (this.ctx) this.glide(this.rumbleGain.gain, v, 0.05); }
 
   set creak(speed) {
     if (!this.ctx) return;
-    const v = Math.min(1, Math.max(0, (speed - 0.15) * 0.8));
-    this.creakGain.gain.setTargetAtTime(v * 0.08, this.ctx.currentTime, 0.04);
+    const v = Math.min(1, Math.max(0, (speed - 0.15) * 0.8)) * 0.08;
+    const silent = this.targets.get(this.creakGain.gain) === 0;
+    this.glide(this.creakGain.gain, v, 0.04);
+    if (v === 0 && silent) return; // no point wobbling the pitch while it can't be heard
     this.creakOsc.frequency.setTargetAtTime(60 + speed * 30 + Math.random() * 25, this.ctx.currentTime, 0.02);
   }
 
   set ambient(v) {
     if (!this.ctx) return;
     this.ambLevel = v;
-    this.ambGain.gain.setTargetAtTime(v * 0.9, this.ctx.currentTime, 0.4);
+    this.glide(this.ambGain.gain, v * 0.9, 0.4);
   }
 
   update() {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { spriteTexture } from './particles.js';
+import { createStencilRole, RENDER } from './stencil.js';
 
 // --- tiny deterministic noise -------------------------------------------------
 let seed = 7;
@@ -43,30 +44,16 @@ export function heightAt(x, z) {
 export function createWorld() {
   const group = new THREE.Group();
   const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
-  const materials = [];
+  const role = createStencilRole({ beyond: true, clipPlanes: [clipPlane] });
   const updaters = [];
   const sprite = spriteTexture();
-
-  const reg = (m) => {
-    m.stencilWrite = true;
-    m.stencilRef = 1;
-    m.stencilFunc = THREE.EqualStencilFunc;
-    m.stencilFail = m.stencilZFail = m.stencilZPass = THREE.KeepStencilOp;
-    if (!m.isShaderMaterial) m.clippingPlanes = [clipPlane];
-    materials.push(m);
-    return m;
-  };
-  const add = (obj) => {
-    obj.traverse((o) => { o.renderOrder = 2; });
-    group.add(obj);
-    return obj;
-  };
+  const add = (obj) => group.add(role.adopt(obj));
 
   // Sky: dusk gradient, stars, aurora
   const skyUniforms = { uTime: { value: 0 } };
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(95, 48, 24),
-    reg(new THREE.ShaderMaterial({
+    new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
@@ -76,6 +63,7 @@ export function createWorld() {
         void main() {
           vDir = position;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          gl_Position.z = gl_Position.w; // pinned to the far plane: never hides terrain beyond its radius
         }`,
       fragmentShader: /* glsl */`
         uniform float uTime;
@@ -108,9 +96,10 @@ export function createWorld() {
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
         }`,
-    })),
+    }),
   );
   add(sky);
+  sky.renderOrder = RENDER.SPACE + 1; // after the rest of the world, so depth testing skips covered sky
   updaters.push((t) => { skyUniforms.uTime.value = t; });
 
   // Ringed planet + moon
@@ -126,7 +115,7 @@ export function createWorld() {
     const bands = new THREE.CanvasTexture(c);
     bands.colorSpace = THREE.SRGBColorSpace;
     const planet = new THREE.Group();
-    planet.add(new THREE.Mesh(new THREE.SphereGeometry(10, 48, 32), reg(new THREE.MeshBasicMaterial({ map: bands, fog: false }))));
+    planet.add(new THREE.Mesh(new THREE.SphereGeometry(10, 48, 32), new THREE.MeshBasicMaterial({ map: bands, fog: false })));
 
     const rc = document.createElement('canvas');
     rc.width = 256; rc.height = 4;
@@ -144,9 +133,9 @@ export function createWorld() {
     for (let i = 0; i < pos.count; i++) {
       uv.setXY(i, (Math.hypot(pos.getX(i), pos.getY(i)) - inner) / (outer - inner), 0.5);
     }
-    const ring = new THREE.Mesh(ringGeo, reg(new THREE.MeshBasicMaterial({
-      map: ringTex, transparent: true, side: THREE.DoubleSide, depthWrite: false, fog: false,
-    })));
+    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+      map: ringTex, transparent: true, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false, fog: false,
+    }));
     ring.rotation.x = -Math.PI / 2 + 0.35;
     ring.rotation.y = 0.25;
     planet.add(ring);
@@ -154,7 +143,7 @@ export function createWorld() {
     planet.rotation.z = 0.3;
     add(planet);
 
-    const moon = new THREE.Mesh(new THREE.SphereGeometry(2.6, 32, 16), reg(new THREE.MeshBasicMaterial({ color: 0xdfe8ff, fog: false })));
+    const moon = new THREE.Mesh(new THREE.SphereGeometry(2.6, 32, 16), new THREE.MeshBasicMaterial({ color: 0xdfe8ff, fog: false }));
     moon.position.set(40, 34, -30);
     add(moon);
   }
@@ -178,7 +167,7 @@ export function createWorld() {
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
-    add(new THREE.Mesh(geo, reg(new THREE.MeshLambertMaterial({ vertexColors: true }))));
+    add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true })));
   }
 
   // Stepping stones from the door to the tree
@@ -188,7 +177,7 @@ export function createWorld() {
     for (let z = -0.9; z > TREE_Z + 5; z -= 0.75) {
       stones.push([pathX(z) + (rand() - 0.5) * 0.3, z + (rand() - 0.5) * 0.15, 0.7 + rand() * 0.5]);
     }
-    const mesh = new THREE.InstancedMesh(geo, reg(new THREE.MeshLambertMaterial({ color: 0x6a6280, emissive: 0x10222a })), stones.length);
+    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color: 0x6a6280, emissive: 0x10222a }), stones.length);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3();
     stones.forEach(([x, z, sc], i) => {
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * 6);
@@ -207,7 +196,7 @@ export function createWorld() {
     blade.setAttribute('position', new THREE.Float32BufferAttribute([-0.025, 0, 0, 0.025, 0, 0, 0, 1, 0], 3));
     blade.setAttribute('color', new THREE.Float32BufferAttribute([0.02, 0.1, 0.1, 0.02, 0.1, 0.1, 0.25, 0.95, 0.75], 3));
     blade.computeVertexNormals();
-    const mat = reg(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    const mat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uWind = windUniform;
       shader.vertexShader = 'uniform float uWind;\n' + shader.vertexShader.replace(
@@ -258,8 +247,8 @@ export function createWorld() {
     stemGeo.translate(0, 0.5, 0);
     const capGeo = new THREE.SphereGeometry(0.25, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2);
     capGeo.scale(1, 0.6, 1);
-    const stems = new THREE.InstancedMesh(stemGeo, reg(new THREE.MeshLambertMaterial({ color: 0xcfc4e0, emissive: 0x1a1430 })), spots.length);
-    const caps = new THREE.InstancedMesh(capGeo, reg(new THREE.MeshBasicMaterial({ color: 0xffffff })), spots.length);
+    const stems = new THREE.InstancedMesh(stemGeo, new THREE.MeshLambertMaterial({ color: 0xcfc4e0, emissive: 0x1a1430 }), spots.length);
+    const caps = new THREE.InstancedMesh(capGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), spots.length);
     const palette = [0x46f0ff, 0xff5fd2, 0x9d7bff, 0x6dff9e, 0xffb35c].map((c) => new THREE.Color(c));
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
     spots.forEach(([x, z, sc], i) => {
@@ -281,7 +270,7 @@ export function createWorld() {
     geo.scale(0.35, 2.2, 0.35);
     geo.translate(0, 0.8, 0);
     const n = 70;
-    const mesh = new THREE.InstancedMesh(geo, reg(new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x2a1060 })), n);
+    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x2a1060 }), n);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
     const cols = [0x7fe9ff, 0xd28bff, 0x8affd6].map((c) => new THREE.Color(c));
     let i = 0;
@@ -323,7 +312,9 @@ export function createWorld() {
     }
     const base = new THREE.Vector3(0, heightAt(0, TREE_Z) - 0.5, TREE_Z);
     grow(base, up.clone(), 7.5, 1.3, 4);
-    const trunk = new THREE.Mesh(mergeGeometries(branches), reg(new THREE.MeshLambertMaterial({ color: 0x3a2a40, emissive: 0x0c1830 })));
+    const trunk = new THREE.Mesh(mergeGeometries(branches), new THREE.MeshLambertMaterial({ color: 0x3a2a40, emissive: 0x0c1830 }));
+    for (const g of branches) g.dispose();
+    branches.length = 0;
     add(trunk);
 
     const leafCount = tips.length * 55;
@@ -339,9 +330,9 @@ export function createWorld() {
     const leafGeo = new THREE.BufferGeometry();
     leafGeo.setAttribute('position', new THREE.BufferAttribute(lp, 3));
     leafGeo.setAttribute('color', new THREE.BufferAttribute(lc, 3));
-    const leaves = new THREE.Points(leafGeo, reg(new THREE.PointsMaterial({
+    const leaves = new THREE.Points(leafGeo, new THREE.PointsMaterial({
       size: 0.45, map: sprite, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    })));
+    }));
     add(leaves);
 
     // petals drifting down from the canopy
@@ -357,70 +348,91 @@ export function createWorld() {
     for (let i = 0; i < petalCount; i++) resetPetal(i, true);
     const petalGeo = new THREE.BufferGeometry();
     petalGeo.setAttribute('position', new THREE.BufferAttribute(pp, 3));
-    const petals = new THREE.Points(petalGeo, reg(new THREE.PointsMaterial({
+    const petals = new THREE.Points(petalGeo, new THREE.PointsMaterial({
       size: 0.12, color: 0xff9ee0, map: sprite, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    })));
+    }));
     add(petals);
     updaters.push((t, dt) => {
       for (let i = 0; i < petalCount; i++) {
         pp[i * 3] += Math.sin(t * 0.7 + i) * dt * 0.4 + dt * 0.3;
         pp[i * 3 + 1] -= dt * (0.35 + (i % 7) * 0.05);
         pp[i * 3 + 2] += Math.cos(t * 0.5 + i * 1.3) * dt * 0.4;
-        if (pp[i * 3 + 1] < heightAt(pp[i * 3], pp[i * 3 + 2])) resetPetal(i, false);
+        // within r < 32 the ground stays below 2.2 (no mountains, fbm < 0.94, plus the hill), so
+        // only petals lower than that or farther out need the real height
+        const x = pp[i * 3], y = pp[i * 3 + 1], z = pp[i * 3 + 2];
+        if ((y < 2.4 || Math.hypot(x, z) >= 32) && y < heightAt(x, z)) resetPetal(i, false);
       }
       petalGeo.attributes.position.needsUpdate = true;
     });
   }
 
-  // Floating jellyfish lanterns
+  // Floating jellyfish lanterns, instanced. White materials tinted per jelly by instance color;
+  // bells and tentacles are additive, so the order they draw in doesn't matter.
   {
+    const TENTS = 7;
     const bellGeo = new THREE.SphereGeometry(0.35, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2);
     const coreGeo = new THREE.SphereGeometry(0.1, 12, 8);
     const tentGeo = new THREE.CylinderGeometry(0.006, 0.002, 1, 4);
     tentGeo.translate(0, -0.5, 0);
-    const jellies = [];
-    const hues = [0xff6fd8, 0x7ce8ff, 0xb48cff, 0x8affc1];
+    const hues = [0xff6fd8, 0x7ce8ff, 0xb48cff, 0x8affc1].map((c) => new THREE.Color(c));
     const placements = [[0.7, 2.0, -3.2, 0.8]];
     for (let i = 0; i < 18; i++) {
       const r = 4 + rand() * 22, a = rand() * Math.PI * 2;
       placements.push([Math.cos(a) * r, 2.5 + rand() * 7, Math.sin(a) * r + TREE_Z * 0.4, 0.6 + rand() * 1.4]);
     }
-    placements.forEach(([x, y, z, sc], i) => {
-      const color = hues[i % hues.length];
-      const j = new THREE.Group();
-      const bell = new THREE.Mesh(bellGeo, reg(new THREE.MeshBasicMaterial({
-        color, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
-      })));
-      const core = new THREE.Mesh(coreGeo, reg(new THREE.MeshBasicMaterial({ color: 0xffffff })));
-      core.position.y = 0.08;
-      j.add(bell, core);
-      const tentMat = reg(new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false }));
-      const tents = [];
-      for (let k = 0; k < 7; k++) {
-        const t = new THREE.Mesh(tentGeo, tentMat);
-        const a = (k / 7) * Math.PI * 2;
-        t.position.set(Math.cos(a) * 0.2, 0, Math.sin(a) * 0.2);
-        t.scale.y = 0.6 + rand() * 0.8;
-        j.add(t);
-        tents.push(t);
-      }
-      j.scale.setScalar(sc);
-      j.position.set(x, y, z);
-      add(j);
-      jellies.push({ j, bell, tents, base: new THREE.Vector3(x, y, z), phase: rand() * 10, speed: 0.6 + rand() * 0.5 });
+    const n = placements.length;
+    const bells = new THREE.InstancedMesh(bellGeo, new THREE.MeshBasicMaterial({
+      transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    }), n);
+    const cores = new THREE.InstancedMesh(coreGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), n);
+    const tents = new THREE.InstancedMesh(tentGeo, new THREE.MeshBasicMaterial({
+      transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false,
+    }), n * TENTS);
+    const tentPos = Array.from({ length: TENTS }, (_, k) => {
+      const a = (k / TENTS) * Math.PI * 2;
+      return new THREE.Vector3(Math.cos(a) * 0.2, 0, Math.sin(a) * 0.2);
     });
-    updaters.push((t) => {
-      for (const { j, bell, tents, base, phase, speed } of jellies) {
+    const jellies = placements.map(([x, y, z, sc], i) => {
+      const color = hues[i % hues.length];
+      bells.setColorAt(i, color);
+      const lengths = [];
+      for (let k = 0; k < TENTS; k++) {
+        tents.setColorAt(i * TENTS + k, color);
+        lengths.push(0.6 + rand() * 0.8);
+      }
+      return { sc, lengths, base: new THREE.Vector3(x, y, z), phase: rand() * 10, speed: 0.6 + rand() * 0.5 };
+    });
+
+    const jm = new THREE.Matrix4(), lm = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+    const p = new THREE.Vector3(), s = new THREE.Vector3();
+    const pose = (t) => {
+      jellies.forEach(({ sc, lengths, base, phase, speed }, i) => {
         const pulse = Math.sin(t * speed * 2 + phase);
-        bell.scale.set(1 + pulse * 0.08, 1 - pulse * 0.12, 1 + pulse * 0.08);
-        j.position.set(
+        p.set(
           base.x + Math.sin(t * 0.1 + phase) * 0.8,
           base.y + Math.sin(t * speed + phase) * 0.35 + Math.max(0, -pulse) * 0.1,
           base.z + Math.cos(t * 0.08 + phase) * 0.8,
         );
-        tents.forEach((tn, k) => { tn.rotation.x = Math.sin(t * 1.5 + k + phase) * 0.15; tn.rotation.z = Math.cos(t * 1.2 + k) * 0.15; });
-      }
-    });
+        jm.compose(p, q.identity(), s.setScalar(sc)); // the whole jelly; parts are relative to it
+        bells.setMatrixAt(i, lm.makeScale(1 + pulse * 0.08, 1 - pulse * 0.12, 1 + pulse * 0.08).premultiply(jm));
+        cores.setMatrixAt(i, lm.makeTranslation(0, 0.08, 0).premultiply(jm));
+        for (let k = 0; k < TENTS; k++) {
+          q.setFromEuler(e.set(Math.sin(t * 1.5 + k + phase) * 0.15, 0, Math.cos(t * 1.2 + k) * 0.15));
+          tents.setMatrixAt(i * TENTS + k, lm.compose(tentPos[k], q, s.set(1, lengths[k], 1)).premultiply(jm));
+        }
+      });
+      bells.instanceMatrix.needsUpdate = cores.instanceMatrix.needsUpdate = tents.instanceMatrix.needsUpdate = true;
+    };
+    pose(0);
+    // Kept in a Group, as each jelly was, so they hold their place in the draw order (a Group's
+    // renderOrder sorts everything under it). Instance bounds go stale as they drift: no culling.
+    const swarm = new THREE.Group();
+    for (const mesh of [bells, cores, tents]) {
+      mesh.frustumCulled = false;
+      swarm.add(mesh);
+    }
+    add(swarm);
+    updaters.push(pose);
   }
 
   // Drifting spores / fireflies everywhere
@@ -436,9 +448,9 @@ export function createWorld() {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    add(new THREE.Points(geo, reg(new THREE.PointsMaterial({
+    add(new THREE.Points(geo, new THREE.PointsMaterial({
       size: 0.07, map: sprite, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    }))));
+    })));
     updaters.push((t, dt) => {
       for (let i = 0; i < n; i++) {
         const k = i * 3;
@@ -463,7 +475,7 @@ export function createWorld() {
     // inside=false: world only visible through the doorway (stencil == 1)
     // inside=true:  world everywhere except the doorway, which shows your room
     setInside(inside) {
-      for (const m of materials) m.stencilFunc = inside ? THREE.NotEqualStencilFunc : THREE.EqualStencilFunc;
+      role.setInside(inside);
       if (inside) clipPlane.constant = farPlane;
     },
   };
