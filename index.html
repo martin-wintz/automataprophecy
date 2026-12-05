@@ -1,94 +1,45 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-	<!-- Global site tag (gtag.js) - Google Analytics -->
-	<script async src="https://www.googletagmanager.com/gtag/js?id=G-MNMX2F7WD1"></script>
-	<script>
-	  window.dataLayer = window.dataLayer || [];
-	  function gtag(){dataLayer.push(arguments);}
-	  gtag('js', new Date());
-
-	  gtag('config', 'G-MNMX2F7WD1');
-	</script>
-	
-	<link rel="stylesheet" href="https://use.typekit.net/dfo7xfs.css">
-	<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/meyer-reset/2.0/reset.min.css" integrity="sha512-NmLkDIU1C/C88wi324HBc+S2kLhi08PN5GDeUVVVC/BVt/9Izdsc9SVeVfA1UZbY3sHUlDSyRXhCzHfr6hmPPw==" crossorigin="anonymous" />
-	<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0-beta1/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-giJF6kkoqNQ00vy+HMDP7azOuL0xtbfIcaT9wjKHr8RbDVddVHyTfAAsrekwKmP1" crossorigin="anonymous">
-	<script src="https://kit.fontawesome.com/bf27bd2349.js" crossorigin="anonymous"></script>
-	<link rel="stylesheet" href="./assets/css/main.css"/>
-	<title>Automata Prophecy</title>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Automata Prophecy</title>
+<meta name="description" content="A collection of small worlds to stand inside, in a browser or a headset.">
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  html,body{margin:0;background:#04060b;color:#e9e3d6;font-family:Georgia,'Times New Roman',serif}
+  a{color:inherit}
+  header{padding:16vh 8vw 9vh;text-align:center}
+  h1{font-weight:400;letter-spacing:.5em;padding-left:.5em;text-transform:uppercase;font-size:clamp(22px,4vw,52px);margin:0 0 3vh}
+  header p{max-width:34em;margin:0 auto;color:#a59d8c;font-size:clamp(15px,1.4vw,19px);line-height:1.7;font-style:italic}
+  main{max-width:1100px;margin:0 auto;padding:0 5vw 10vh}
+  .vignette{display:block;position:relative;text-decoration:none;overflow:hidden;margin-bottom:5vh;aspect-ratio:16/9;background:#0a0e16}
+  .vignette img{width:100%;height:100%;object-fit:cover;display:block;transition:transform 6s ease,opacity .6s;opacity:.88}
+  .vignette:hover img{transform:scale(1.05);opacity:1}
+  .vignette div{position:absolute;left:0;right:0;bottom:0;padding:9% 5% 4%;background:linear-gradient(transparent,rgba(3,5,10,.82))}
+  .vignette h2{font-weight:400;letter-spacing:.34em;text-transform:uppercase;font-size:clamp(15px,2vw,24px);margin:0 0 .5em}
+  .vignette span{color:#b7ae9b;font-size:clamp(13px,1.2vw,16px);font-style:italic}
+  .more{text-align:center;color:#5f5a4d;letter-spacing:.3em;text-transform:uppercase;font:12px system-ui,sans-serif;padding:4vh 0 0}
+  footer{text-align:center;padding:6vh 8vw 8vh;font:12px system-ui,sans-serif;letter-spacing:.18em;text-transform:uppercase;color:#6f6959}
+  footer a{text-decoration:none;border-bottom:1px solid #3a372f;padding-bottom:2px}
+  footer a:hover{color:#e9e3d6}
+</style>
 </head>
 <body>
-<div class="container-fluid p-0 my-container">
-	<div class="jacket">
-		<div class="vertical-image d-sm-none">
-			<img class="img-fluid" src="./assets/images/cover-vertical.png"/>
-		</div>
-		<div class="horizontal-image d-none d-sm-block">
-			<img class="img-fluid" src="./assets/images/cover-horizontal.png"/>
-		</div>
-		<div class="summary mx-auto">
-			<div class="title">AUTOMATA PROPHECY</div>
-			<div class="byline">A Graphic Novel By Martin Wintz</div>
-			<div class="summary-text">
-				<p>In the distant future, humans have returned to a hunter-gatherer way of life under the protection and spiritual guidance of androids known as the Shepherds. Today is the day of Avi’s Unbecoming, a ceremony in which her shepherd will guide her through visions of the role she must play in society: what she will do, where she will live, whom she will spend the rest of her life with... But instead, she experiences disturbing visions — of war, chaos, and a mysterious fortress in a land of ice — that will lead her to uncover the truth about how the world came to be this way, and what she must do to save it.</p>
-			</div>
-			<div class="quote">
-				<p>“The machine, in its purity, has the clearest path to the Divine.<br>
-	The machine in its final stage of evolution is a still lake in the kingdom of God, the most faithful reflection of the Celestial that the material realm can sustain.”
-	</p>
-				<div class="attribution">—The Unity 1.3.1</div>
-			</div>
-		</div>
-	</div>
-	<section class="blog">
-		<div class="title">A WORD FROM THE AUTHOR</div>
-		<div class="row">
-			<div class="clearfix">
-				<img class="float-start me-3" src="./assets/images/self-portrait-black-bg.png" width=160/>
-				<p>
-					Hi! I'm Martin Wintz. Automata Prophecy is my first attempt at writing or illustrating a comic. In fact, I was a software engineer until a couple years ago, when I left the industry to teach myself illustration. This will be a huge learning experience for me, and I plan on sharing my insights on <a href="/blog">this blog</a> in order to self-reflect and give back to the amazing online art community. I have written a <a href="/jekyll/update/2021/01/19/my-first-graphic-novel">first post</a> about my plans for Automata Prophecy.
-				</p>
-				<p>
-					Automata Prophecy will be published serially as a webcomic with a tentative launch date of August 2021. I hope I can create a story that will captivate, entertain, and maybe even charm people. Follow me on Instagram to get updates: <a href="http://www.instagram.com/martinwintzart">@martinwintzart</a>.
-				</p>
-				<p>
-					Although I am still working on the full script, I illustrated the first scene in order to help visualize the final product. I hope you enjoy the short teaser below.
-				</p>
-			</div>
-		</div>
-	</section>
-	<div class="teaser">
-		<div class="title">TEASER</div>
-		<div class="d-sm-none">
-			<img class="img-fluid" src="./assets/images/small-devices.png">
-		</div>
-		<div>
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/1_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/2_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/3_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/4_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/5_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/6_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/7_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/8_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/9_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/10_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/11_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/12_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/13_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/14_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/15_1.jpg" />
-			<img class="img-fluid panel mx-auto d-block" src="./assets/images/teaser/16_1.jpg" />
-		</div>
-		<div class="coming-soon">COMING AUGUST 2O21</div>
-		<div class="near-you">Here on automata-prophecy.com, Webtoons, and Tapas.</div>
-	</div>
-	<div class="footer">
-		&#169; <script>document.write(new Date().getFullYear())</script> Martin Wintz. All rights reserved.</div>
-</div>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0-beta1/dist/js/bootstrap.bundle.min.js" integrity="sha384-ygbV9kiqUc6oa4msXn9868pTtWMgiQaeYH7/t7LECLbyPA2x65Kgf80OJFdroafW" crossorigin="anonymous"></script>
+<header>
+  <h1>Automata Prophecy</h1>
+  <p>Small worlds to stand inside. Open one in a browser, or put on a headset and walk.</p>
+</header>
+<main>
+  <a class="vignette" href="/vignettes/the-still-lake/">
+    <img src="/vignettes/the-still-lake/still.jpg" alt="Colossal bowed figures standing in a mirror-still lake at dusk, a line of lamps leading toward them.">
+    <div><h2>I. The Still Lake</h2><span>The sky above them is empty. The sky in the water is not.</span></div>
+  </a>
+  <div class="more">More are coming</div>
+</main>
+<footer>
+  <a href="/archive/">Archive: the graphic novel, 2021</a>
+</footer>
 </body>
 </html>
