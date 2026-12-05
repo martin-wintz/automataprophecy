@@ -18,7 +18,7 @@ node tools/harness.mjs the-still-lake check perf
 ```
 
 Output lands in `out/<vignette>/`. Modes: `shots` (named viewpoints and a contact sheet), `fly` (frames along a path),
-`stereo` (a two-eye render), `perf` (draw calls and triangles against a headset budget), `check` (scene sanity and shader errors).
+`stereo` (a two-eye render), `xr` (presses Enter in VR against an emulated headset; needs `npm install`), `perf` (draw calls and triangles against a headset budget), `check` (scene sanity and shader errors).
 A vignette opts in by filling `world.shots` and `world.flights`. Needs Node with Playwright and, for contact sheets, ImageMagick.
 
 To walk a world locally, serve the repo root with any static server and open `/vignettes/the-still-lake/`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The harness: lets the builder look at a world without a headset.
 //
-//   node tools/harness.mjs <vignette> [shots] [fly] [check] [perf] [stereo]
+//   node tools/harness.mjs <vignette> [shots] [fly] [check] [perf] [stereo] [xr]
 //        [--only=name,name] [--size=1280x720] [--time=20] [--reveal=0.5]
 //
 // With no mode given it runs all of them. Output goes to out/<vignette>/.
@@ -11,6 +11,7 @@
 //   check   scene-graph sanity: NaNs, empty geometry, shader and console errors
 //   perf    draw calls, triangles, programs, against a headset budget
 //   stereo  a side-by-side pair through an ArrayCamera, the way a headset renders
+//   xr      presses "Enter in VR" against an emulated headset and checks frames are drawn
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -26,9 +27,9 @@ catch { ({ chromium } = require('/opt/node-tools/node_modules/playwright')); }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
-const vignette = args.find((a) => !a.startsWith('--') && !['shots', 'fly', 'check', 'perf', 'stereo'].includes(a));
+const vignette = args.find((a) => !a.startsWith('--') && !['shots', 'fly', 'check', 'perf', 'stereo', 'xr'].includes(a));
 if (!vignette) { console.error('usage: node tools/harness.mjs <vignette> [shots|fly|check|perf|stereo]'); process.exit(2); }
-const modes = args.filter((a) => ['shots', 'fly', 'check', 'perf', 'stereo'].includes(a));
+const modes = args.filter((a) => ['shots', 'fly', 'check', 'perf', 'stereo', 'xr'].includes(a));
 const run = (m) => modes.length === 0 || modes.includes(m);
 const opt = (k, d) => (args.find((a) => a.startsWith(`--${k}=`)) || '').split('=')[1] || d;
 const [W, H] = opt('size', '1280x720').split('x').map(Number);
@@ -201,6 +202,33 @@ if (run('check')) {
   if (!report.shots) fail('no named shots; the harness has nothing to look at');
   if (!failed) console.log('  ok');
 } else if (consoleErrors.length) { for (const e of consoleErrors) fail(e); }
+
+if (run('xr')) {
+  // Enter VR for real against an emulated headset (npm i iwer), through the same button a person presses.
+  const iwer = path.join(ROOT, 'node_modules/iwer/build/iwer.min.js');
+  if (!fs.existsSync(iwer)) console.log('xr: skipped, run `npm install` first to get the headset emulator');
+  else {
+    const xp = await browser.newPage({ viewport: { width: W, height: H } });
+    const xerr = [];
+    xp.on('pageerror', (e) => xerr.push(e.message));
+    await xp.addInitScript({ content: fs.readFileSync(iwer, 'utf8') + ';(() => { const d = new IWER.XRDevice(IWER.metaQuest3); d.installRuntime({ forceInstall: true }); window.__xrd = d; })();' });
+    await xp.goto(`${base}/vignettes/${vignette}/`);
+    await xp.waitForFunction(() => window.__world?.ready, null, { timeout: 60000 });
+    await xp.waitForFunction(() => !document.querySelector('.ap-vr').hidden, null, { timeout: 5000 }).catch(() => {});
+    await xp.evaluate(() => document.querySelector('.ap-vr').click());
+    await xp.waitForTimeout(4000);
+    const during = await xp.evaluate(() => { const w = window.__world; return { presenting: w.renderer.xr.isPresenting, eyes: w.renderer.xr.getCamera().cameras.length, frames: w.xr.frames, errors: w.errors }; });
+    await xp.evaluate(() => window.__world.renderer.xr.getSession()?.end());
+    await xp.waitForTimeout(500);
+    const summary = await xp.evaluate(() => window.__world.xr.summary);
+    console.log(`xr: presenting ${during.presenting}, eyes ${during.eyes}, frames ${during.frames}. ${summary}`);
+    if (!during.presenting) fail('never entered VR');
+    if (during.eyes !== 2) fail(`expected 2 eye cameras, got ${during.eyes}`);
+    if (during.frames < 2) fail('no frames drawn in VR');
+    for (const e of [...during.errors, ...xerr]) fail(e);
+    await xp.close();
+  }
+}
 
 await browser.close();
 server.close();
