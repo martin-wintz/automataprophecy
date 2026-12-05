@@ -31,10 +31,57 @@ const smooth = (t) => { t = clamp(t); return t * t * (3 - 2 * t); };
 const frac = (x) => x - Math.floor(x);
 
 // ------------------------------------------------------------------ materials (one per tone, shared)
+// The look: a flat dark-grey fill, one hard shadow step, and an ink contour where the (smoothed) surface
+// turns away from the eye. LOOK is shared by every figure; a figure may override any of it.
+const LOOK = { tone: 0.22, edge: 0.02, rim: 0.62, lift: 0.12, fog: 0.2 };
 const MATS = new Map();
-function ink(tone = 0.12) {
-  if (!MATS.has(tone)) MATS.set(tone, lineMaterial({ tone }));
-  return MATS.get(tone);
+function ink(tone = LOOK.tone, opts = {}) {
+  const o = { ...LOOK, ...opts, tone }, key = JSON.stringify(o);
+  if (!MATS.has(key)) MATS.set(key, lineMaterial(o));
+  return MATS.get(key);
+}
+
+// ------------------------------------------------------------------ smooth normals for unindexed triangles
+// The ink line is a rim term on the normal, so faceted normals turn whole faces to ink. Corners that share a
+// position (and a bone) and whose faces meet at less than CREASE are welded into one cluster; every pose, each
+// cluster's normal is the area-weighted sum of its faces. Hard edges (boxes, caps) stay hard.
+const CREASE = Math.cos((72 * Math.PI) / 180);
+function weldClusters(pos, nor, bone) {
+  const n = pos.length / 3, id = new Int32Array(n), reps = [], buckets = new Map(), Q = 2e4;
+  let k = 0;
+  for (let v = 0; v < n; v++) {
+    const i = v * 3, key = `${Math.round(pos[i] * Q)},${Math.round(pos[i + 1] * Q)},${Math.round(pos[i + 2] * Q)},${bone ? bone[v] : 0}`;
+    let list = buckets.get(key);
+    if (!list) buckets.set(key, (list = []));
+    const nx = nor[i], ny = nor[i + 1], nz = nor[i + 2];
+    let c = -1;
+    for (const q of list) if (reps[q * 3] * nx + reps[q * 3 + 1] * ny + reps[q * 3 + 2] * nz > CREASE) { c = q; break; }
+    if (c < 0) { c = k++; list.push(c); reps.push(nx, ny, nz); }
+    id[v] = c;
+  }
+  return { id, count: k, acc: new Float32Array(k * 3) };
+}
+// ranges: optional [[firstVertex, vertexCount], ...] to smooth only those (clusters never cross a range edge).
+function smoothNormals(P, N, W, ranges = [[0, W.id.length]]) {
+  const { id, acc } = W;
+  for (const [v0, n] of ranges) for (let v = v0; v < v0 + n; v++) { const c = id[v] * 3; acc[c] = acc[c + 1] = acc[c + 2] = 0; }
+  for (const [v0, n] of ranges) for (let v = v0, i = v0 * 3; v < v0 + n; i += 9, v += 3) {
+    const ax = P[i + 3] - P[i], ay = P[i + 4] - P[i + 1], az = P[i + 5] - P[i + 2];
+    const bx = P[i + 6] - P[i], by = P[i + 7] - P[i + 1], bz = P[i + 8] - P[i + 2];
+    const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    for (let k = 0; k < 3; k++) { const c = id[v + k] * 3; acc[c] += nx; acc[c + 1] += ny; acc[c + 2] += nz; }
+  }
+  for (const [v0, n] of ranges) for (let v = v0, i = v0 * 3; v < v0 + n; v++, i += 3) {
+    const c = id[v] * 3, x = acc[c], y = acc[c + 1], z = acc[c + 2], l = Math.hypot(x, y, z);
+    if (l > 1e-20) { N[i] = x / l; N[i + 1] = y / l; N[i + 2] = z / l; } else { N[i] = 0; N[i + 1] = 1; N[i + 2] = 0; }
+  }
+}
+/** Smooth a static Builder geometry in place (for the hands). */
+function smoothGeometry(geo) {
+  const P = geo.attributes.position.array, N = geo.attributes.normal.array;
+  smoothNormals(P, N, weldClusters(P, N, null));
+  geo.attributes.normal.needsUpdate = true;
+  return geo;
 }
 
 // ------------------------------------------------------------------ geometry that can be re-written in place
@@ -138,8 +185,8 @@ function ribbon(B, pts, across, widths, tint = 0.5) {
 // ------------------------------------------------------------------ the puppet: bones placed on the CPU
 const _m = new THREE.Matrix4(), ONE = V(1, 1, 1);
 class Puppet {
-  constructor(name, { tone = 0.12, center = V(0, 1, 0), radius = 3 } = {}) {
-    this.name = name; this.tone = tone; this.center = center; this.radius = radius;
+  constructor(name, { tone = LOOK.tone, look = {}, center = V(0, 1, 0), radius = 3 } = {}) {
+    this.name = name; this.tone = tone; this.look = look; this.center = center; this.radius = radius;
     this.g = new Geo(); this.bones = []; this.dyns = [];
     this.group = new THREE.Group(); this.group.name = name;
   }
@@ -157,19 +204,23 @@ class Puppet {
   finish() {
     const g = this.g, n = g.pos.length / 3;
     this.boneOf = Int16Array.from(g.bone);
-    this.local = new Float32Array(g.pos); this.localN = new Float32Array(g.nor);
+    this.weld = weldClusters(g.pos, g.nor, g.bone);
+    this.dynRanges = this.dyns.map((d) => [d.start, d.count]);
+    const bindN = new Float32Array(g.nor);
+    smoothNormals(g.pos, bindN, this.weld);
+    this.local = new Float32Array(g.pos); this.localN = bindN;
     for (let v = 0; v < n; v++) {
       const b = this.boneOf[v];
       if (b >= 0) { const p = this.bones[b].pivot; this.local[v * 3] -= p.x; this.local[v * 3 + 1] -= p.y; this.local[v * 3 + 2] -= p.z; }
     }
     const geo = new THREE.BufferGeometry();
     this.pos = new THREE.Float32BufferAttribute(new Float32Array(g.pos), 3).setUsage(THREE.DynamicDrawUsage);
-    this.nor = new THREE.Float32BufferAttribute(new Float32Array(g.nor), 3).setUsage(THREE.DynamicDrawUsage);
+    this.nor = new THREE.Float32BufferAttribute(new Float32Array(bindN), 3).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position', this.pos); geo.setAttribute('normal', this.nor);
     geo.setAttribute('aTint', new THREE.Float32BufferAttribute(g.tint, 1));
     geo.setAttribute('aGlow', new THREE.Float32BufferAttribute(g.glow, 1));
     geo.boundingSphere = new THREE.Sphere(this.center.clone(), this.radius);
-    this.mesh = new THREE.Mesh(geo, ink(this.tone));
+    this.mesh = new THREE.Mesh(geo, ink(this.tone, this.look));
     this.mesh.name = this.name + ' (drawn)';
     this.group.add(this.mesh);
     this.bm = new Float32Array(this.bones.length * 16);
@@ -206,6 +257,7 @@ class Puppet {
       W.k = d.start; d.fn(W);
       if (W.k !== d.start + d.count) throw new Error(`${this.name}: soft part changed size (${W.k - d.start} != ${d.count})`);
     }
+    if (this.dynRanges.length) smoothNormals(P, N, this.weld, this.dynRanges);
     this.pos.needsUpdate = true; this.nor.needsUpdate = true;
   }
 }
@@ -249,7 +301,7 @@ const PHI0 = Math.atan2(0.06, 0.095); // pastern slope from vertical, standing
  * headDip 0..1 lowers head and neck (1 = the sketch: long and low, unhurried). breath 0..1 swells the barrel.
  */
 export function makeHorse({ ridden = false, seed = 7 } = {}) {
-  const P = new Puppet(ridden ? 'horse (ridden)' : 'horse', { tone: 0.1, center: V(0, 1, -0.2), radius: 2.2 });
+  const P = new Puppet(ridden ? 'horse (ridden)' : 'horse', { tone: 0.2, center: V(0, 1, -0.2), radius: 2.2 });
   const rand = rng(seed);
   const body = P.bone(H.bodyPivot);
 
@@ -287,7 +339,7 @@ export function makeHorse({ ridden = false, seed = 7 } = {}) {
     // pommel and cantle: low rolls across the back
     for (const [z, h, w] of [[-0.37, 0.075, 0.13], [0.03, 0.06, 0.15]]) {
       const pts = []; for (let j = 0; j <= 6; j++) { const a = lerp(-1, 1, j / 6); pts.push(V(Math.sin(a) * w * 1.4, 1.44 + h * Math.cos(a * 1.3) , z)); }
-      limbPath(B, pts, () => [0.03, 0.03], 5, 0.3, undefined, AZ);
+      limbPath(B, pts, () => [0.03, 0.03], 8, 0.3, undefined, AZ);
     }
     // girth
     for (let j = 0; j < 12; j++) {
@@ -369,8 +421,9 @@ export function makeHorse({ ridden = false, seed = 7 } = {}) {
     for (const sx of [1, -1]) {
       // ears: leaves standing up and a little back and out
       const base = hp(0.02, -0.01, sx * 0.05), dir = ht.clone().multiplyScalar(0.8).addScaledVector(ha, -0.45).addScaledVector(AX, sx * 0.3).normalize();
-      const pts = [base, base.clone().addScaledVector(dir, 0.08), base.clone().addScaledVector(dir, 0.16)];
-      limbPath(B, pts, (t) => [lerp(0.032, 0.002, t * t), lerp(0.02, 0.003, t), lerp(0.012, 0.002, t)], 5, 0.45, undefined, ha);
+      // a leaf, a little cupped (deeper behind than in front), widest a third of the way up
+      const pts = [0, 0.3, 0.6, 0.85, 1].map((k) => base.clone().addScaledVector(dir, k * 0.135).addScaledVector(AX, sx * 0.012 * Math.sin(Math.PI * k)));
+      limbPath(B, pts, (t) => { const w = 0.03 * Math.sin(Math.PI * Math.min(1, 0.35 + t * 0.72)) + 0.003; return [w, w * 0.4, w * 0.75]; }, 6, 0.45, undefined, AX);
       // eye
       lump(B, hp(0.16, -0.05, sx * 0.1), 0.012, 0.022, 0.022, 0.1);
       // halter: cheek piece from crown to noseband
@@ -392,37 +445,35 @@ export function makeHorse({ ridden = false, seed = 7 } = {}) {
   });
 
   // ---- neck, mane and tail: soft, re-swept every pose
-  const S = { neckPts: [], rings: [], crest: [], P: V(), beta: BETA_B, sway: 0, swish: 0, bodyQ: new THREE.Quaternion(), bodyP: V() };
+  const S = { neckPts: [], rings: [], crest: [], P: V(), beta: BETA_B, sway: 0, swish: 0, phase: 0, bodyQ: new THREE.Quaternion(), bodyP: V() };
   const NR = 12;
   for (let i = 0; i < NR; i++) S.neckPts.push(V());
-  const mane = Array.from({ length: 26 }, (_, i) => ({ s: 0.03 + (i / 25) * 0.93, L: 0.12 + rand() * 0.12, x: 0.01 + rand() * 0.03, w: 0.05 + rand() * 0.03 }));
+  // the mane: locks along the crest, most falling to the off (right) side, a few to the near side
+  const mane = Array.from({ length: 44 }, (_, i) => ({ s: 0.015 + (i / 43) * 0.94 + (rand() - 0.5) * 0.01, L: 0.16 + rand() * 0.15 - 0.05 * (i / 43), x: rand() * 0.025, w: 0.055 + rand() * 0.035, side: rand() < 0.08 ? -1 : 1, ph: rand() * TAU, lean: (rand() - 0.5) * 0.5 }));
   const tailStrands = Array.from({ length: 7 }, () => ({ a: rand() * TAU, r: 0.03 + rand() * 0.05, L: 0.06 + rand() * 0.16 }));
   const TR = 11, tailPts = Array.from({ length: TR }, () => V()), tailRings = [];
   const toFig = (p) => p.sub(H.bodyPivot).applyQuaternion(S.bodyQ).add(S.bodyP); // body frame -> figure
-  const sDown = V(), sAcr = V(), m0 = V(), m1 = V(), m2 = V();
+  const sDown = V(), sAcr = V(), m0 = V(), m1 = V(), m2 = V(), m3 = V();
 
   function neckGeometry(B) {
-    const rings = ringsAlong(S.neckPts, (t) => [lerp(0.175, 0.09, Math.pow(t, 0.8)), lerp(0.2, 0.1, t) + 0.05 * Math.sin(Math.PI * t), lerp(0.3, 0.13, Math.pow(t, 0.6))], AX, S.rings);
+    const rings = ringsAlong(S.neckPts, (t) => [lerp(0.205, 0.088, Math.pow(t, 0.7)), lerp(0.2, 0.1, t) + 0.05 * Math.sin(Math.PI * t), lerp(0.3, 0.13, Math.pow(t, 0.6))], AX, S.rings);
     loft(B, rings, 10, 0.5, { capA: true, capB: false, ex: 0.9 });
     // the crest line where the mane grows
     for (let i = 0; i < NR; i++) (S.crest[i] || (S.crest[i] = V())).copy(rings[i].c).addScaledVector(rings[i].v, rings[i].rt * 0.96);
     const crestAt = (s, out) => { const f = s * (NR - 1), i = Math.min(NR - 2, Math.floor(f)); return out.copy(S.crest[i]).lerp(S.crest[i + 1], f - i); };
     const rAt = (s) => rings[Math.round(s * (NR - 1))];
-    // a short upstanding ridge along the crest
-    for (let i = 0; i < NR - 1; i++) {
-      const a = S.crest[i], b = S.crest[i + 1];
-      m0.copy(a).addScaledVector(rings[i].v, 0.035); m1.copy(b).addScaledVector(rings[i + 1].v, 0.035);
-      B.quad(a, b, m1, m0, 0.2);
-    }
     // mane strands, falling to the off (right) side and hanging with gravity
     for (const st of mane) {
-      const r = rAt(st.s);
-      crestAt(st.s, m0);
-      sDown.set(0, -1, 0).addScaledVector(r.u, 0.55).normalize();
-      m1.copy(m0).addScaledVector(r.u, 0.03 + st.x).addScaledVector(sDown, st.L * 0.45).addScaledVector(r.T, -0.02);
-      m2.copy(m0).addScaledVector(r.u, 0.04 + st.x).addScaledVector(sDown, st.L).addScaledVector(r.T, -0.04);
+      const r = rAt(st.s), sd = st.side;
+      crestAt(st.s, m0).addScaledVector(r.u, -sd * 0.012);
+      // each lock rises off the crest, turns over it and falls; the walk swings it, the tip a beat behind the root
+      const w1 = Math.sin(TAU * 2 * (S.phase - 0.38 - 0.12 * st.s) + st.ph * 0.3), w2 = Math.sin(TAU * 2 * (S.phase - 0.5 - 0.12 * st.s) + st.ph * 0.3);
+      sDown.set(0, -1, 0).addScaledVector(r.u, sd * 0.35).normalize();
+      m1.copy(m0).addScaledVector(r.v, 0.03).addScaledVector(r.u, sd * (0.03 + st.x)).addScaledVector(r.T, -0.01);
+      m2.copy(m1).addScaledVector(r.u, sd * (0.025 + 0.012 * w1)).addScaledVector(sDown, st.L * 0.4).addScaledVector(r.T, -0.025 + st.lean * 0.03);
+      m3.copy(m2).addScaledVector(r.u, sd * (0.012 + 0.03 * w2)).addScaledVector(sDown, st.L * 0.6).addScaledVector(r.T, -0.04 + st.lean * 0.06 + 0.02 * w2);
       sAcr.copy(r.T);
-      ribbon(B, [m0, m1, m2], sAcr, [st.w, st.w * 0.8, 0.006], 0.2);
+      ribbon(B, [m0, m1, m2, m3], sAcr, [st.w, st.w * 0.95, st.w * 0.6, 0.008], 0.12);
     }
   }
   function tailGeometry(B) {
@@ -493,7 +544,7 @@ export function makeHorse({ ridden = false, seed = 7 } = {}) {
 
   const nb0 = V(), nb1 = V(), nb2 = V(), nb3 = V(), dirA = V();
   function pose({ phase = 0, headDip = 1, breath = 0 } = {}) {
-    phase = frac(phase);
+    phase = frac(phase); S.phase = phase;
     // the back: a low double bob (two vaults per stride), a little roll toward the stance side
     const bob = 0.012 * Math.cos(TAU * 2 * (phase - 0.12)) - 0.004;
     const roll = 0.012 * Math.sin(TAU * (phase - 0.1)), pitch = 0.006 * Math.sin(TAU * 2 * (phase + 0.05));
@@ -561,7 +612,7 @@ const RB = { hip: 0.93, thighL: 0.455, shinL: 0.44, ankle: 0.075, S: V(0.21, 1.4
  * robot.hand: an Object3D where the rope is held (right hand, raised back and out).
  */
 export function makeRobot({ seed = 11 } = {}) {
-  const P = new Puppet('robot', { tone: 0.09, center: V(0, 1, 0.1), radius: 1.4 });
+  const P = new Puppet('robot', { tone: 0.3, center: V(0, 1, 0.1), radius: 1.4 });
   const rand = rng(seed);
   const pelvis = P.bone(V(0, RB.hip, 0));
   const torso = P.bone(V(0, 1.05, 0));
@@ -594,9 +645,9 @@ export function makeRobot({ seed = 11 } = {}) {
   const up = P.bone(S0, E0), fa = P.bone(E0, Hd), hd = P.bone(Hd, Hd.clone().add(V(0.02, -0.02, 0.1)));
   P.part(up, (B) => { lump(B, S0.clone().add(V(0.01, 0.02, 0)), 0.1, 0.08, 0.1, 0.4); limb(B, S0, E0, 0.08, 0.08, 0.075, 0.075, 7, 0.45); });
   P.part(fa, (B) => { lump(B, E0, 0.075, 0.075, 0.075, 0.45); limbPath(B, [E0, E0.clone().lerp(Hd, 0.5), E0.clone().lerp(Hd, 0.84)], (t) => [lerp(0.07, 0.1, t * t), lerp(0.07, 0.085, t), lerp(0.07, 0.12, t * t)], 8, 0.45, { capB: false }); });
-  P.part(hd, (B) => { // a closed fist round the rope
-    lump(B, Hd, 0.04, 0.05, 0.055, 0.2);
-    limb(B, Hd.clone().add(V(0, 0.0, -0.06)), Hd.clone().add(V(0, -0.005, 0.0)), 0.03, 0.03, 0.035, 0.035, 5, 0.2);
+  P.part(hd, (B) => { // a closed fist round the rope: a rounded block, the thumb along the top
+    ball(B, Hd, 0.048, 5, 8, 0.3, 1.15);
+    limb(B, Hd.clone().add(V(-0.012, 0.035, -0.03)), Hd.clone().add(V(-0.004, 0.03, 0.03)), 0.016, 0.014, 0.013, 0.012, 6, 0.3);
   });
   const hand = new THREE.Object3D(); hand.name = 'robot hand'; P.group.add(hand);
 
@@ -613,15 +664,17 @@ export function makeRobot({ seed = 11 } = {}) {
       const y = ringY[i], k = i / (CR - 1); // 0 shoulders .. 1 hem
       follow(torso, cc.set(0, Math.min(y, 1.47), 0.03), cc); cc.y = y;
       const kk = clamp((y - 0.045) / (1.38 - 0.045));
-      let rx = i === 0 ? 0.13 : i === 1 ? 0.235 : lerp(0.37, 0.265, Math.pow(kk, 1.2));
+      let rx = i === 0 ? 0.15 : i === 1 ? 0.25 : lerp(0.37, 0.275, Math.pow(kk, 1.2));
       let rf = i === 0 ? 0.1 : i === 1 ? 0.13 : lerp(0.24, 0.14, kk), rb = i === 0 ? 0.12 : i === 1 ? 0.15 : lerp(0.26, 0.17, kk);
       if (y < RB.hip + 0.05) { // below the hips the legs shape it
         let zmin = Infinity, zmax = -Infinity;
         for (const leg of legs) { const z = legZ(leg, y); zmin = Math.min(zmin, z); zmax = Math.max(zmax, z); }
         const m = 0.1, zc = lerp(cc.z, (zmin + zmax) / 2, 0.5);
-        rf = Math.max(rf, (zc - zmin) * 0.8 + m); rb = Math.max(rb, (zmax - zc) * 0.7 + m) + 0.04 * k;
+        rf = Math.max(rf, (zc - zmin) + m + 0.02); rb = Math.max(rb, (zmax - zc) * 0.7 + m) + 0.04 * k;
         cc.z = zc;
-        cc.x += st.sway * 0.035 * k;
+        // the back of the hem trails a little behind the walk and swings with each step
+        rb += k * k * (0.05 + 0.035 * Math.sin(TAU * 2 * st.phase - 0.6));
+        cc.x += st.sway * 0.05 * k;
       }
       // the right side lifts a little with the raised arm
       for (let j = 0; j < CS; j++) {
@@ -653,7 +706,7 @@ export function makeRobot({ seed = 11 } = {}) {
     st.twist = 0.06 * Math.sin(TAU * phase);
     pelvis.q.setFromEuler(_eu.set(0, st.twist, 0.025 * st.sway));
     follow(pelvis, torso.pivot, torso.p);
-    torso.q.setFromEuler(_eu.set(-0.07, -st.twist * 1.4, -0.015 * st.sway)).premultiply(pelvis.q);
+    torso.q.setFromEuler(_eu.set(-0.08 + 0.015 * Math.cos(TAU * 2 * (phase - 0.25)), -st.twist * 1.6, -0.03 * st.sway)).premultiply(pelvis.q);
     for (const leg of legs) {
       const u = frac(phase - leg.off);
       let z, y, footA = 0;
@@ -673,7 +726,7 @@ export function makeRobot({ seed = 11 } = {}) {
     P.aim(up, tA, tB); P.aim(fa, tB, tC);
     hd.p.copy(tC); hd.q.copy(fa.q);
     follow(torso, head.pivot, head.p);
-    head.q.setFromEuler(_eu.set(-0.03 + 0.01 * Math.cos(TAU * 2 * phase), headTurn + st.twist * 1.4, 0)).premultiply(torso.q);
+    head.q.setFromEuler(_eu.set(-0.03 + 0.025 * Math.cos(TAU * 2 * phase - 0.5), headTurn + st.twist * 1.4, -0.015 * st.sway)).premultiply(torso.q);
     attach(hand, hd, Hd);
     P.update();
   }
@@ -691,7 +744,7 @@ export function makeRobot({ seed = 11 } = {}) {
  * with a short loose end hanging from the hand. Put the group anywhere; set() takes world positions.
  */
 export function makeRope({ tail = 0.42, radius = 0.009 } = {}) {
-  const P = new Puppet('lead rope', { tone: 0.08, center: V(), radius: 1 });
+  const P = new Puppet('lead rope', { tone: 0.1, center: V(), radius: 1 });
   const N = 18, NT = 6, pts = Array.from({ length: N + 1 }, () => V()), tpts = Array.from({ length: NT + 1 }, () => V());
   const rings = [], trings = [];
   const a = V(), b = V();
@@ -726,7 +779,7 @@ export function makeRope({ tail = 0.42, radius = 0.009 } = {}) {
  * the walk (drive it with sin(2*TAU*phase)). rider.eye is an Object3D between her eyes.
  */
 export function makeRider({ seed = 5 } = {}) {
-  const P = new Puppet('rider', { tone: 0.1, center: V(0, 0.2, 0), radius: 1.1 });
+  const P = new Puppet('rider', { tone: 0.2, center: V(0, 0.2, 0), radius: 1.1 });
   const rand = rng(seed); void rand;
   const pelvis = P.bone(V(0, 0, 0));
   const torso = P.bone(V(0, 0.05, 0.02));
@@ -746,31 +799,34 @@ export function makeRider({ seed = 5 } = {}) {
     loft(B, rs.map(([y, w, f, b]) => ({ c: V(0, y, 0.02), u: AX, v: V(0, 0, 1), rx: w, rt: b, rb: f })).reverse().map((r) => r), 9, 0.5, { ex: 0.85 });
     // a tunic flaring over the hips and the tops of the thighs
     loft(B, [{ c: V(0, 0.16, 0.0), u: AX, v: V(0, 0, 1), rx: 0.13, rt: 0.1, rb: 0.1 }, { c: V(0, 0.03, -0.03), u: AX, v: V(0, 0, 1), rx: 0.2, rt: 0.14, rb: 0.16 }, { c: V(0, -0.12, -0.06), u: AX, v: V(0, 0, 1), rx: 0.27, rt: 0.17, rb: 0.2 }].reverse(), 10, 0.45, { capA: false, capB: false });
-    // a short cape over the shoulders and down the back
-    const cape = [V(0, 0.52, 0.06), V(0, 0.4, 0.13), V(0, 0.16, 0.15), V(0, -0.04, 0.17)];
-    limbPath(B, cape, (t) => [lerp(0.15, 0.2, t), 0.012, lerp(0.03, 0.012, t)], 7, 0.4, { capA: false });
+    // the cloak: wrapped round her from the hood down, over the arms, spreading over the horse's back behind
+    const ck = [[0.6, 0.075, 0.07, 0.06], [0.5, 0.17, 0.12, 0.1], [0.3, 0.2, 0.14, 0.115], [0.12, 0.23, 0.19, 0.14], [-0.04, 0.28, 0.27, 0.16], [-0.16, 0.33, 0.34, 0.17]];
+    loft(B, ck.map(([y, w, b, f], i) => ({ c: V(0, y, 0.03 + 0.012 * i), u: AX, v: V(0, 0, 1), rx: w, rt: b, rb: f })), 14, 0.42, { capA: false, capB: false, ex: 0.92 });
     // the long thing across her back: a staff, wrapped near the top, standing well above her head
-    const s0 = V(0.2, -0.12, 0.16), s1 = V(-0.3, 1.18, 0.12);
-    limb(B, s0, s1, 0.017, 0.017, 0.014, 0.014, 5, 0.25);
-    limb(B, s0.clone().lerp(s1, 0.82), s0.clone().lerp(s1, 0.9), 0.026, 0.026, 0.026, 0.026, 5, 0.2);
-    limb(B, V(0.16, 0.45, 0.08), V(-0.13, 0.08, 0.17), 0.012, 0.006, 0.012, 0.006, 4, 0.25); // its strap
+    const s0 = V(0.25, -0.02, 0.27), s1 = V(-0.33, 1.2, 0.17);
+    limb(B, s0, s1, 0.02, 0.02, 0.016, 0.016, 6, 0.25);
+    limb(B, s0.clone().lerp(s1, 0.8), s0.clone().lerp(s1, 0.9), 0.03, 0.03, 0.03, 0.03, 6, 0.2);
+    limb(B, V(0.17, 0.47, -0.08), V(-0.15, 0.1, -0.14), 0.012, 0.006, 0.012, 0.006, 4, 0.25); // its strap, across the front
   });
   P.part(head, (B) => {
     limb(B, V(0, 0.5, 0.03), V(0, 0.62, 0.02), 0.035, 0.035, 0.035, 0.035, 6, 0.45);
     ball(B, V(0, 0.69, 0.0), 0.088, 5, 9, 0.55, 1.12);
-    // hood: a loose shell behind and over the head, falling to a point down the back
-    ball(B, V(0, 0.71, 0.035), 0.122, 6, 10, 0.4, 1.08);
-    limbPath(B, [V(0, 0.76, 0.1), V(0, 0.7, 0.17), V(0, 0.6, 0.2), V(0, 0.5, 0.19)], (t) => [lerp(0.09, 0.01, t), lerp(0.06, 0.01, t)], 6, 0.4);
+    // the face: a pale oval in the hood's shadow, so a turned head reads from far off
+    loft(B, [0, 0.4, 0.75, 1].map((k) => { const r = Math.sqrt(1 - k * k * 0.85); return { c: V(0, 0.675 - 0.01 * k, -0.06 - 0.045 * k), u: AX, v: AY, rx: 0.058 * r, rt: 0.072 * r, rb: 0.072 * r }; }), 10, 0.9, { capA: false, capB: true, glow: 0.42 });
+    // hood: up, over the head, with a soft peak at the back and a tail down between the shoulders
+    ball(B, V(0, 0.715, 0.055), 0.128, 6, 12, 0.4, 1.1);
+    limbPath(B, [V(0, 0.8, 0.07), V(0, 0.83, 0.14), V(0, 0.78, 0.21)], (t) => [lerp(0.07, 0.01, t), lerp(0.05, 0.01, t)], 6, 0.4);
+    limbPath(B, [V(0, 0.72, 0.15), V(0, 0.62, 0.18), V(0, 0.5, 0.17)], (t) => [lerp(0.1, 0.05, t), lerp(0.05, 0.02, t)], 6, 0.4);
     // the hood's opening, a dark rim round the face
-    B.torus(V(0, 0.69, -0.065), V(0, 0.15, -1).normalize(), 0.095, 0.018, 12, 4, 0.2);
+    B.torus(V(0, 0.695, -0.06), V(0, 0.15, -1).normalize(), 0.1, 0.022, 14, 4, 0.15);
   });
   const arms = [];
   for (const sx of [1, -1]) {
     const S = V(0.16 * sx, 0.46, 0.03), E = V(0.2 * sx, 0.22, -0.06), Hn = V(0.08 * sx, 0.1, -0.26);
     const arm = { S, E, Hn, l1: S.distanceTo(E), l2: E.distanceTo(Hn), bend: V(0.6 * sx, -0.3, 0.7).normalize() };
     arm.up = P.bone(S, E); arm.fa = P.bone(E, Hn);
-    P.part(arm.up, (B) => limb(B, S, E, 0.045, 0.045, 0.04, 0.04, 6, 0.45));
-    P.part(arm.fa, (B) => { limb(B, E, Hn, 0.038, 0.038, 0.03, 0.03, 6, 0.45); lump(B, Hn, 0.03, 0.03, 0.045, 0.5); });
+    P.part(arm.up, (B) => limb(B, S, E, 0.065, 0.065, 0.06, 0.06, 8, 0.42)); // in the cloak's wide sleeve
+    P.part(arm.fa, (B) => { lump(B, E, 0.06, 0.06, 0.06, 0.42); limb(B, E, E.clone().lerp(Hn, 0.8), 0.058, 0.058, 0.05, 0.05, 8, 0.42, { capB: false }); ball(B, Hn, 0.032, 4, 6, 0.6, 1.2); });
     arms.push(arm);
   }
   const eye = new THREE.Object3D(); eye.name = 'rider eye'; P.group.add(eye);
@@ -843,31 +899,27 @@ export function makeMount() { return party(false); }
 export function makeHands() {
   const B = new Builder();
   const T = 0.45;
-  // palm: from the wrist (+y) to the knuckles, on the +x side of the grip
-  B.box(V(0.03, 0.025, 0.0), V(0.014, 0, 0), V(0, 0.045, 0), V(0, 0, 0.04), T);
-  limb(B, V(0.022, 0.16, 0.05), V(0.026, 0.065, 0.004), 0.03, 0.026, 0.026, 0.024, 7, 0.4, { capA: false }); // wrist
-  limbPath(B, [V(0.02, 0.24, 0.09), V(0.021, 0.17, 0.055), V(0.022, 0.145, 0.04)], (t) => [lerp(0.042, 0.04, t), lerp(0.042, 0.038, t)], 8, 0.25, { capA: false, capB: false }); // cuff
-  // fingers: index at -z, pinky at +z, each curling round under the grip and back up the -x side
-  const fz = [-0.03, -0.01, 0.01, 0.029], fl = [1, 1.08, 1.0, 0.8];
-  for (let i = 0; i < 4; i++) {
-    const z = fz[i], L = fl[i], r = i === 3 ? 0.0085 : 0.0098;
-    const k0 = V(0.034, -0.02, z), k1 = V(0.014, -0.06 * L, z * 1.05), k2 = V(-0.014 * L, -0.074 * L, z * 1.08), k3 = V(-0.034 * L, -0.062 * L, z * 1.1);
-    limbPath(B, [k0, k1], () => [r, r], 5, T); lump(B, k1, r, r, r, T);
-    limbPath(B, [k1, k2], () => [r * 0.95, r * 0.95], 5, T); lump(B, k2, r * 0.9, r * 0.9, r * 0.9, T);
-    limbPath(B, [k2, k3], (t) => [r * lerp(0.9, 0.75, t), r * lerp(0.9, 0.75, t)], 5, T);
+  // The hand is one mitten-like form: from the wrist over the palm, round the grip in a single curl of the four
+  // fingers together (width along the grip axis), and a thumb laid over the top. Drawn, not modelled.
+  limb(B, V(0.022, 0.16, 0.05), V(0.026, 0.07, 0.006), 0.03, 0.026, 0.027, 0.023, 8, 0.4, { capA: false }); // wrist
+  limbPath(B, [V(0.02, 0.24, 0.09), V(0.021, 0.17, 0.055), V(0.022, 0.15, 0.044)], (t) => [lerp(0.044, 0.041, t), lerp(0.044, 0.04, t)], 10, 0.25, { capA: false, capB: false }); // cuff
+  // the palm, wrist to knuckles, broad and flat across the grip axis
+  limbPath(B, [V(0.026, 0.075, 0.004), V(0.03, 0.03, 0.002), V(0.033, -0.008, 0.0)], (t) => [lerp(0.03, 0.041, Math.sqrt(t)), lerp(0.016, 0.018, t)], 10, T, { capA: false }, AZ);
+  // four fingers, together, curling round the grip; the little one shorter
+  for (const [z, L] of [[-0.029, 1], [-0.0095, 1.06], [0.0095, 1.0], [0.028, 0.84]]) {
+    const pts = [V(0.031, -0.004, z), V(0.027, -0.045 * L, z), V(0.008, -0.068 * L, z * 1.03), V(-0.014 * L, -0.074 * L, z * 1.06), V(-0.03 * L, -0.06 * L, z * 1.08)];
+    limbPath(B, pts, (t) => { const r = (z > 0.02 ? 0.0088 : 0.0102) * lerp(1, 0.82, t); return [r, r]; }, 7, T, undefined, AZ);
   }
-  // thumb: from the heel of the palm, along -z and over the top of the grip
-  const t0 = V(0.022, 0.03, -0.03), t1 = V(0.004, 0.022, -0.06), t2 = V(-0.014, 0.012, -0.08);
-  limbPath(B, [t0, t1], (t) => [lerp(0.016, 0.012, t), lerp(0.014, 0.011, t)], 5, T); lump(B, t1, 0.011, 0.011, 0.011, T);
-  limbPath(B, [t1, t2], (t) => [lerp(0.011, 0.009, t), lerp(0.011, 0.009, t)], 5, T);
-  const right = B.geometry();
+  // the thumb: from the heel of the palm, along -z and over the grip
+  limbPath(B, [V(0.027, 0.035, -0.02), V(0.018, 0.018, -0.048), V(0.006, -0.002, -0.062), V(-0.006, -0.018, -0.066)], (t) => [lerp(0.016, 0.009, t), lerp(0.014, 0.008, t)], 8, T);
+  const right = smoothGeometry(B.geometry());
   // the left hand is the mirror image: flip x and the winding
   const left = right.clone();
   const p = left.attributes.position.array, n = left.attributes.normal.array;
   for (let i = 0; i < p.length; i += 3) { p[i] = -p[i]; n[i] = -n[i]; }
   for (let i = 0; i < p.length; i += 9) for (let k = 0; k < 3; k++) { const a = i + 3 + k, b = i + 6 + k; [p[a], p[b]] = [p[b], p[a]]; [n[a], n[b]] = [n[b], n[a]]; }
   left.computeBoundingSphere();
-  const mk = (g, name) => { const grp = new THREE.Group(); grp.name = name; const m = new THREE.Mesh(g, ink(0.1)); m.name = name + ' (drawn)'; grp.add(m); return grp; };
+  const mk = (g, name) => { const grp = new THREE.Group(); grp.name = name; const m = new THREE.Mesh(g, ink(0.22)); m.name = name + ' (drawn)'; grp.add(m); return grp; };
   return { left: mk(left, 'left hand'), right: mk(right, 'right hand'), triangles: B.triangles };
 }
 
@@ -878,7 +930,7 @@ export function makeHands() {
  * RUNNER_STRIDE metres per cycle. On its back a pack wired into plugs in its skin, with a mast and vanes.
  */
 export function makeRunner({ seed = 23 } = {}) {
-  const P = new Puppet('runner', { tone: 0.08, center: V(0, 1.1, 0), radius: 1.6 });
+  const P = new Puppet('runner', { tone: 0.17, center: V(0, 1.1, 0), radius: 1.6 });
   const pelvis = P.bone(V(0, 0.98, 0));
   const torso = P.bone(V(0, 1.02, 0));
   const head = P.bone(V(0, 1.58, -0.01));
@@ -943,33 +995,36 @@ export function makeRunner({ seed = 23 } = {}) {
       loft(B, ringsAlong(L.pts, () => [0.011, 0.011], AY, L.rings), 4, 0.25, { capA: false, capB: false });
     }
   }
-  // joint angle curves for one leg, u = 0 at foot strike: hip (forward +) and knee flexion
-  const hipK = [[0, 0.42], [0.3, -0.38], [0.4, -0.42], [0.62, 0.35], [0.8, 0.85], [0.93, 0.6], [1, 0.42]];
-  const kneeK = [[0, 0.32], [0.12, 0.7], [0.3, 0.3], [0.45, 1.5], [0.6, 2.1], [0.78, 1.25], [0.93, 0.35], [1, 0.32]];
-  const key = (K, u) => { for (let i = 0; i < K.length - 1; i++) if (u <= K[i + 1][0]) { const s = (u - K[i][0]) / (K[i + 1][0] - K[i][0]); return lerp(K[i][1], K[i + 1][1], 0.5 - 0.5 * Math.cos(Math.PI * s)); } return K[K.length - 1][1]; };
-  const ankleRel = (u, out) => { const h = key(hipK, u), k = key(kneeK, u); return out.set(0, -Math.cos(h) * L1 - Math.cos(h - k) * L2, -Math.sin(h) * L1 - Math.sin(h - k) * L2); };
-  const STANCE = 0.3, ANK = 0.075, tmp = V();
-  const hipY = (ph) => { // pelvis height: on the stance leg, or a flight arc between
-    const u = frac(ph), uu = u % 0.5;
-    if (uu < STANCE) return ANK - ankleRel(uu, tmp).y + 0.0;
-    const y0 = ANK - ankleRel(STANCE, tmp).y, y1 = ANK - ankleRel(0, tmp).y, s = (uu - STANCE) / (0.5 - STANCE);
-    return lerp(y0, y1, s) + 0.07 * 4 * s * (1 - s);
+  // The feet are planted: in stance (u < ST) the ankle moves back under the hips at exactly the running speed
+  // (RUNNER_STRIDE per cycle), so with the figure carried forward at that speed it stays put on the ground.
+  // In swing it is lifted and kicked up behind, then reaches forward to land. The knee is solved (two-bone IK).
+  const ST = 0.2, ANK = 0.075, Z_TD = -0.33, Z_TO = Z_TD + RUNNER_STRIDE * ST, HIP_C = 0.9, tmp = V(), bendK = V(0, 0, -1);
+  const ankleRel = (u, out) => {
+    if (u < ST) return out.set(0, ANK, Z_TD + RUNNER_STRIDE * u);
+    const s = (u - ST) / (1 - ST), e = 0.5 - 0.5 * Math.cos(Math.PI * s);
+    return out.set(0, ANK + 0.4 * Math.pow(Math.sin(Math.PI * Math.min(1, s * 1.15)), 1.3), lerp(Z_TO, Z_TD, e) + 0.16 * Math.sin(Math.PI * Math.pow(s, 0.8)));
+  };
+  const hipY = (ph) => { // pelvis height: dipping a little over the stance leg, a flight arc between
+    const uu = frac(ph) % 0.5;
+    if (uu < ST) return HIP_C - 0.035 * Math.sin(Math.PI * uu / ST);
+    const s = (uu - ST) / (0.5 - ST);
+    return HIP_C + 0.08 * 4 * s * (1 - s);
   };
   function pose({ phase = 0 } = {}) {
     phase = frac(phase);
     const lean = 0.22, tw = Math.sin(TAU * phase);
-    pelvis.p.set(0, hipY(phase) - 0.0, 0);
+    pelvis.p.set(0, hipY(phase), 0);
     pelvis.q.setFromEuler(_eu.set(0, 0.12 * tw, 0.03 * Math.sin(TAU * phase + 0.4)));
     follow(pelvis, torso.pivot, torso.p);
     torso.q.setFromEuler(_eu.set(-lean + 0.02 * Math.cos(TAU * 2 * phase), -0.28 * tw, 0)).premultiply(pelvis.q);
     for (const leg of legs) {
-      const u = frac(phase - leg.off), h = key(hipK, u), k = key(kneeK, u);
+      const u = frac(phase - leg.off);
       follow(pelvis, leg.Hh, leg.cur.H);
-      leg.cur.K.copy(leg.cur.H).add(_t1.set(0, -Math.cos(h) * L1, -Math.sin(h) * L1));
-      leg.cur.A.copy(leg.cur.K).add(_t1.set(0, -Math.cos(h - k) * L2, -Math.sin(h - k) * L2));
+      ankleRel(u, tmp); tmp.x = leg.Hh.x;
+      ik2(leg.cur.H, tmp, L1, L2, bendK, leg.cur.K, leg.cur.A);
       P.aim(leg.th, leg.cur.H, leg.cur.K); P.aim(leg.sh, leg.cur.K, leg.cur.A);
-      const foot = u < STANCE ? smooth((u - 0.18) / 0.12) * 0.7 : u < 0.6 ? lerp(0.7, 1.2, smooth((u - STANCE) / 0.3)) : lerp(1.2, -0.15, smooth((u - 0.6) / 0.35));
-      leg.ft.p.copy(leg.cur.A); leg.ft.q.setFromAxisAngle(AX, Math.max(0, foot) + Math.min(0, foot));
+      const foot = u < ST ? smooth((u - ST * 0.55) / (ST * 0.45)) * 0.7 : u < 0.55 ? lerp(0.7, 1.2, smooth((u - ST) / (0.55 - ST))) : lerp(1.2, -0.15, smooth((u - 0.55) / 0.4));
+      leg.ft.p.copy(leg.cur.A); leg.ft.q.setFromAxisAngle(AX, foot);
     }
     for (const arm of arms) {
       const sw = -1.0 * Math.sin(TAU * (phase - (arm.sx > 0 ? 0 : 0.5))) + 0.2; // opposite the same-side leg
@@ -1003,7 +1058,7 @@ function curvePts([a, b, c], n) {
  * neck too long, the head too small and tipped, the arms hanging past the knees. breath 0..1 barely moves it.
  */
 export function makeWatcher({ seed = 31 } = {}) {
-  const P = new Puppet('watcher', { tone: 0.1, center: V(0, 1.1, 0), radius: 1.4 });
+  const P = new Puppet('watcher', { tone: 0.2, center: V(0, 1.1, 0), radius: 1.4 });
   const rand = rng(seed);
   const base = P.bone(V(0, 0, 0)), chest = P.bone(V(0, 1.05, 0)), head = P.bone(V(0, 1.82, -0.01));
   P.part(base, (B) => {
@@ -1239,6 +1294,7 @@ export function lineup(world) {
   add(hands.left, -0.18, 1.2, Z + 72); add(hands.right, 0.18, 1.2, Z + 72);
   for (const h of [hands.left, hands.right]) h.rotation.set(-0.55, 0, 0); // as if held loosely forward, a little down
   S['fig-hands'] = { position: [0, 1.62, Z + 72 + 0.28], lookAt: [0, 1.2, Z + 72 - 0.05], time: 10, fov: 70 };
+  S['fig-hands-out'] = { position: [0.55, 1.45, Z + 72 + 0.1], lookAt: [0.18, 1.18, Z + 72 - 0.03], time: 10, fov: 40 };
 
   // the tall one and the cloth, further back
   const tall = makeTall(); add(tall.group, -40, 0, Z + 130);
