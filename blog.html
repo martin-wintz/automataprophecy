@@ -18,7 +18,7 @@
 	<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0-beta1/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-giJF6kkoqNQ00vy+HMDP7azOuL0xtbfIcaT9wjKHr8RbDVddVHyTfAAsrekwKmP1" crossorigin="anonymous">
 	<script src="https://kit.fontawesome.com/bf27bd2349.js" crossorigin="anonymous"></script>
 	<link rel="stylesheet" href="https://use.typekit.net/dfo7xfs.css">
-	<link rel="stylesheet" href="/assets/css/blog.css"/>
+	<link rel="stylesheet" href="{{ site.baseurl }}/assets/css/blog.css"/>
 	<title>Automata Prophecy - Blog</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -28,17 +28,17 @@
 		<div class="header mt-5">
 			<img class="d-block mx-auto" src="./assets/images/self-portrait-white-bg.png" width=160/>
 			<div class="blog-title mt-3">One Panel At A Time<div class="subtitle">Lessons & ruminations on making comics as an independent creator.</div></div>
-			<div class="comic-link mt-4"><a href="/archive/">(Link to my comic: Automata Prophecy)</div>
+			<div class="comic-link mt-4"><a href="{{ site.baseurl }}/archive/">(Link to my comic: Automata Prophecy)</div>
 		</div>
 		<div class="posts">
 		<hr class="mt-5 mb-5"/>
 		<ul>
 		  {% for post in site.posts %}
 		    <li class="post">
-		        <h2 class="post-header"><a href="{{ post.url | remove: '.html' }}">{{ post.title }}</a></h2>
+		        <h2 class="post-header"><a href="{{ site.baseurl }}{{ post.url | remove: '.html' }}">{{ post.title }}</a></h2>
 		        <div class="post-date">{{post.date | date: "%B %d, %Y" }}</div>
 		        {{post.excerpt  | truncatewords:75 }}
-		        <div class="continue-reading"><a href="{{ post.url | remove: '.html' }}">Continue reading...</a></div>
+		        <div class="continue-reading"><a href="{{ site.baseurl }}{{ post.url | remove: '.html' }}">Continue reading...</a></div>
 				<hr class="mt-5 mb-5"/>
 		    </li>
 		  {% endfor %}
