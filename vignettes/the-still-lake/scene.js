@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import { createWorld } from '../../lib/world.js';
 import { Builder, rng, curve } from '../../lib/build.js';
+import { createPack } from '../../lib/pack.js';
 
 const world = createWorld({
   title: 'The Still Lake',
@@ -30,6 +31,7 @@ const U = {
   uReveal: { value: 0 },
   uSunAz: { value: SUN_AZ },
   uRipples: { value: Array.from({ length: 8 }, () => new THREE.Vector3(0, 0, -1000)) },
+  uPx: { value: 800 },
 };
 
 // ---------------------------------------------------------------- shaders
@@ -283,13 +285,13 @@ void main(){
 }`;
 const POINT_FRAG = /* glsl */`
 varying float vFog; varying float vSeed;
-uniform float uTime;
+uniform float uTime; uniform vec3 uColor;
 void main(){
   float d = length(gl_PointCoord - .5) * 2.;
   float a = exp(-d * d * 7.) * .9 + exp(-d * d * 60.) * 1.2;
   a *= smoothstep(1., .7, d);
   float fl = .82 + .18 * sin(uTime * (1.7 + vSeed * 2.) + vSeed * 40.);
-  gl_FragColor = vec4(vec3(1.25, .62, .22) * a * fl * (1. - vFog * .9), 1.);
+  gl_FragColor = vec4(uColor * a * fl * (1. - vFog * .9), 1.);
 }`;
 
 function mat(vert, frag, uniforms, extra = {}) {
@@ -318,6 +320,7 @@ function both(geometry, make, name, Ctor = THREE.Mesh) {
 
 // ---------------------------------------------------------------- the colossi
 const heads = [];
+const handsAt = []; // where each colossus rests a hand in the water
 function colossus(B, rand, base, fwd, H) {
   const up = new THREE.Vector3(0, 1, 0);
   const side = new THREE.Vector3().crossVectors(up, fwd).normalize();
@@ -371,6 +374,7 @@ function colossus(B, rand, base, fwd, H) {
       sh.clone().addScaledVector(up, -H * 0.42).addScaledVector(fwd, H * fwdReach * 0.45),
       new THREE.Vector3(sh.x + fwd.x * H * fwdReach, -H * 0.012, sh.z + fwd.z * H * fwdReach),
     ], 22);
+    handsAt.push(arm[arm.length - 1].clone().setY(0));
     B.chain(arm, (t) => H * (0.021 - 0.011 * t), 6, { gap: 0.06, joint: 0.75, tint: tint * 0.85, rand });
   }
 
@@ -466,12 +470,29 @@ function colossus(B, rand, base, fwd, H) {
   g2.renderOrder = 1;
 }
 
+// ---------------------------------------------------------------- things to find
+// Three small things from a world before this one. None is on the path.
+// Each waits under a reed with a cold light, and the light goes out when it is taken.
+const nearHands = handsAt.slice(0, 18).sort((a, b) => a.length() - b.length());
+const keySpot = nearHands[0].clone().multiplyScalar(1 - 16 / nearHands[0].length());
+const FINDS = [
+  { id: 'lake-cup', at: new THREE.Vector3(4.7, 0.06, -1.6) },
+  { id: 'lake-lens', at: new THREE.Vector3(-176, 0.06, 64) },
+  { id: 'lake-key', at: keySpot.clone().setY(0.06) },
+];
+const WALK_LIMIT = Math.max(420, keySpot.length() + 45);
+
 // ---------------------------------------------------------------- human things
 const lampPos = [], lampSize = [], lampSeed = [];
 {
   const rand = rng(77);
   const B = new Builder();
   const up = new THREE.Vector3(0, 1, 0);
+  for (const f of FINDS) {
+    const base = new THREE.Vector3(f.at.x + 0.7, -0.3, f.at.z + 0.4);
+    const lean = new THREE.Vector3((rand() - 0.5) * 0.1, 1, (rand() - 0.5) * 0.1).normalize();
+    f.light = B.frustum(base, lean, 3.9, 0.03, 0.012, 5, 0.5).clone().addScaledVector(up, 0.12);
+  }
   // the way in: two uneven rows of reed poles, some carrying a lamp
   for (let z = 292; z > 13; z -= 9 + rand() * 5) {
     for (const sgn of [-1, 1]) {
@@ -522,10 +543,56 @@ const lampPos = [], lampSize = [], lampSeed = [];
   g.setAttribute('aSize', new THREE.Float32BufferAttribute(lampSize, 1));
   g.setAttribute('aSeed', new THREE.Float32BufferAttribute(lampSeed, 1));
   g.computeBoundingSphere();
-  const pm = (m) => mat(POINT_VERT, POINT_FRAG, { uMirror: { value: m }, uPx: U.uPx || (U.uPx = { value: 800 }) },
+  const pm = (m) => mat(POINT_VERT, POINT_FRAG, { uMirror: { value: m }, uColor: { value: new THREE.Color(1.25, 0.62, 0.22) } },
     { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
   const [p1, p2] = both(g, pm, 'lamps', THREE.Points);
   p2.renderOrder = 1; p1.renderOrder = 4;
+}
+
+// ---------------------------------------------------------------- the pack
+let chime = null;
+{
+  const pack = createPack(world, { vignette: 'the-still-lake', sound: (k) => chime?.(k) });
+  const S = 1.7;
+  const up = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1);
+  const V = (x, y, z) => new THREE.Vector3(x * S, y * S, z * S);
+  const shapes = {
+    'lake-cup': (B) => {
+      B.frustum(V(0, -0.05, 0), up, 0.012 * S, 0.026 * S, 0.03 * S, 10);
+      B.frustum(V(0, -0.038, 0), up, 0.09 * S, 0.03 * S, 0.044 * S, 10, 0.5, 0, 0, false);
+      B.frustum(V(0, -0.034, 0), up, 0.086 * S, 0.026 * S, 0.04 * S, 10, 0.5, 0, 0, false);
+      B.torus(V(0.05, 0.008, 0), Z, 0.022 * S, 0.004 * S, 12, 4, 0.5, 0, 0.6, -1.9);
+    },
+    'lake-lens': (B) => {
+      B.torus(V(-0.036, 0, 0), Z, 0.027 * S, 0.003 * S, 18, 4);
+      B.torus(V(0.036, 0, 0), Z, 0.027 * S, 0.003 * S, 18, 4);
+      B.torus(V(0, 0.006, 0), Z, 0.011 * S, 0.0025 * S, 8, 4, 0.5, 0, 0.5, 0);
+      B.frustum(V(-0.064, 0.004, 0), new THREE.Vector3(-0.1, 0, -1).normalize(), 0.11 * S, 0.0025 * S, 0.002 * S, 4);
+      B.frustum(V(0.064, 0.004, 0), new THREE.Vector3(0.25, -0.1, -1).normalize(), 0.05 * S, 0.0025 * S, 0.002 * S, 4);
+    },
+    'lake-key': (B) => {
+      B.torus(V(0, 0.05, 0), Z, 0.02 * S, 0.0045 * S, 14, 5);
+      B.frustum(V(0, 0.03, 0), new THREE.Vector3(0, -1, 0), 0.1 * S, 0.0045 * S, 0.004 * S, 6);
+      B.box(V(0.012, -0.05, 0), V(0.01, 0, 0), V(0, 0.006, 0), V(0, 0, 0.003));
+      B.box(V(0.009, -0.066, 0), V(0.007, 0, 0), V(0, 0.004, 0), V(0, 0, 0.003));
+    },
+  };
+  const pm = (m) => mat(POINT_VERT, POINT_FRAG, { uMirror: { value: m }, uColor: { value: new THREE.Color(0.55, 0.85, 1.35) } },
+    { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  for (const f of FINDS) {
+    const B = new Builder(); shapes[f.id](B);
+    const thing = pack.add({ id: f.id, geometry: B.geometry(), position: f.at.toArray() });
+    thing.mesh.renderOrder = 3;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(f.light.toArray(), 3));
+    g.setAttribute('aSize', new THREE.Float32BufferAttribute([1.5], 1));
+    g.setAttribute('aSeed', new THREE.Float32BufferAttribute([0.3], 1));
+    g.computeBoundingSphere();
+    f.beacon = both(g, pm, 'cold light ' + f.id, THREE.Points);
+    f.beacon[1].renderOrder = 1; f.beacon[0].renderOrder = 4;
+    for (const b of f.beacon) b.visible = !pack.have.has(f.id);
+  }
+  pack.onChange((t) => { const f = FINDS.find((x) => x.id === t.id); for (const b of f.beacon) b.visible = false; });
 }
 
 // ---------------------------------------------------------------- water
@@ -541,7 +608,7 @@ const lampPos = [], lampSize = [], lampSeed = [];
 // ---------------------------------------------------------------- behaviour
 world.constrain = (p) => {
   const r = Math.hypot(p.x, p.z);
-  const max = 420;
+  const max = WALK_LIMIT;
   if (r > max) { p.x *= max / r; p.z *= max / r; }
 };
 
@@ -595,6 +662,15 @@ world.audio = (ctx) => {
   // what the water shows: a chord that is only there near the centre
   const high = ctx.createGain(); high.gain.value = 0; high.connect(verb);
   for (const [f, d] of [[293.7, 0], [440, 3], [587.3, -4], [659.3, 2], [880, 5], [1174.7, -3]]) voice(f, 'sine', 0.035, d).connect(high);
+  chime = (kind) => {
+    const t = ctx.currentTime;
+    const notes = kind === 'stow' ? [587.3, 880, 1174.7] : kind === 'open' ? [440] : [880];
+    notes.forEach((f, i) => {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
+      const g = ctx.createGain(); g.gain.setValueAtTime(0, t + i * 0.09); g.gain.linearRampToValueAtTime(0.09, t + i * 0.09 + 0.02); g.gain.exponentialRampToValueAtTime(0.0004, t + i * 0.09 + 1.8);
+      o.connect(g); g.connect(verb); g.connect(dry); o.start(t + i * 0.09); o.stop(t + i * 0.09 + 2);
+    });
+  };
   setTone = (reveal) => {
     const t = ctx.currentTime;
     high.gain.setTargetAtTime(reveal * reveal * 0.9, t, 0.8);
@@ -622,6 +698,9 @@ world.shots = {
   'centre-ember': { position: [0, 1.65, 0], lookAt: [160, 150, -700] },
   'centre-cold': { position: [0, 1.65, 0], lookAt: [-300, 220, 600] },
   'under-one': { position: [300, 1.65, -260], lookAt: [480, 500, -420] },
+  'the-hand': { position: [keySpot.x * 0.97, 1.65, keySpot.z * 0.97], lookAt: [nearHands[0].x * 1.15, 260, nearHands[0].z * 1.15] },
+  'a-find': { position: [keySpot.x - 2.2, 1.65, keySpot.z + 1.6], lookAt: [keySpot.x, 1.15, keySpot.z] },
+  'the-lens': { position: [-150, 1.65, 80], lookAt: [-176, 3, 64] },
   'overview': { position: [900, 700, 1500], lookAt: [0, 200, 0], debug: true },
 };
 world.flights = {

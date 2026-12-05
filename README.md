@@ -6,6 +6,7 @@ A collection of small VR worlds that run in the browser. Everything is made in c
 - `vignettes/<name>/` holds one world each: `index.html` and `scene.js`.
 - `lib/world.js` is the shared runtime: renderer, walking on desktop, touch and headset, the entry screen.
 - `lib/build.js` is the procedural geometry builder.
+- `lib/pack.js` and `lib/catalog.js` are the pack: things found in one vignette are saved in the browser and carried to the others.
 - `lib/three/` is a vendored copy of three.js.
 - `archive/` is the 2021 graphic novel site. The blog and `twafinc/` are unchanged.
 

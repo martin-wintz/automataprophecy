@@ -218,6 +218,24 @@ if (run('xr')) {
     await xp.evaluate(() => document.querySelector('.ap-vr').click());
     await xp.waitForTimeout(4000);
     const during = await xp.evaluate(() => { const w = window.__world; return { presenting: w.renderer.xr.isPresenting, eyes: w.renderer.xr.getCamera().cameras.length, frames: w.xr.frames, errors: w.errors }; });
+    // If the world has things to find: walk to the first, take it by hand, stow it over the shoulder, bring the pack out.
+    if (await xp.evaluate(() => !!window.__world.pack?.things.find((t) => t.state !== 'kept'))) {
+      const act = async (fn, ms) => { await xp.evaluate(fn); await xp.waitForTimeout(ms); };
+      await act(() => { const w = window.__world, d = window.__xrd, t = w.pack.things.find((x) => x.state !== 'kept'); window.__thing = t;
+        w.rig.position.set(t.home.x, 0, t.home.z + 0.6); w.look(0); d.position.set(0, 1.6, 0); }, 7000);
+      await act(() => { const w = window.__world, l = w.rig.worldToLocal(window.__thing.mesh.position.clone()); window.__xrd.controllers.right.position.set(l.x, l.y, l.z); }, 1200);
+      await act(() => window.__xrd.controllers.right.updateButtonValue('squeeze', 1), 1200);
+      const held = await xp.evaluate(() => window.__thing.state);
+      await act(() => window.__xrd.controllers.right.position.set(0.2, 1.65, 0.12), 1200);
+      await act(() => window.__xrd.controllers.right.updateButtonValue('squeeze', 0), 1200);
+      const kept = await xp.evaluate(() => window.__thing.state);
+      await act(() => window.__xrd.controllers.right.updateButtonValue('squeeze', 1), 1200);
+      const shelf = await xp.evaluate(() => Math.max(...window.__world.pack.hands.map((h) => h.shelf.children.length)));
+      console.log(`xr: pack gesture: reach and squeeze -> ${held}; release over shoulder -> ${kept}; empty squeeze over shoulder shows ${shelf} item(s)`);
+      if (held !== 'held') fail('could not take a thing by hand');
+      if (kept !== 'kept') fail('releasing over the shoulder did not stow the thing');
+      if (shelf < 1) fail('the pack did not show its contents');
+    }
     await xp.evaluate(() => window.__world.renderer.xr.getSession()?.end());
     await xp.waitForTimeout(500);
     const summary = await xp.evaluate(() => window.__world.xr.summary);
