@@ -23,3 +23,9 @@ A vignette opts in by filling `world.shots` and `world.flights`. Needs Node with
 
 To walk a world locally, serve the repo root with any static server and open `/vignettes/the-still-lake/`.
 The site itself is still built by Jekyll, which copies these files through untouched.
+
+## Publishing
+
+Every push to `master` builds the site with Jekyll and publishes it to GitHub Pages (`.github/workflows/pages.yml`).
+It is live at https://martin-wintz.github.io/automataprophecy/ about a minute later.
+The old CircleCI to S3 pipeline from 2021 is retired; automataprophecy.com still points at the old S3 copy until its DNS is moved.
