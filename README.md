@@ -1,0 +1,25 @@
+# Automata Prophecy
+
+A collection of small VR worlds that run in the browser. Everything is made in code.
+
+- `index.html` is the collection.
+- `vignettes/<name>/` holds one world each: `index.html` and `scene.js`.
+- `lib/world.js` is the shared runtime: renderer, walking on desktop, touch and headset, the entry screen.
+- `lib/build.js` is the procedural geometry builder.
+- `lib/three/` is a vendored copy of three.js.
+- `archive/` is the 2021 graphic novel site. The blog and `twafinc/` are unchanged.
+
+## Looking at a world without a headset
+
+```
+node tools/harness.mjs the-still-lake            # everything
+node tools/harness.mjs the-still-lake shots --only=path --size=1600x900
+node tools/harness.mjs the-still-lake check perf
+```
+
+Output lands in `out/<vignette>/`. Modes: `shots` (named viewpoints and a contact sheet), `fly` (frames along a path),
+`stereo` (a two-eye render), `perf` (draw calls and triangles against a headset budget), `check` (scene sanity and shader errors).
+A vignette opts in by filling `world.shots` and `world.flights`. Needs Node with Playwright and, for contact sheets, ImageMagick.
+
+To walk a world locally, serve the repo root with any static server and open `/vignettes/the-still-lake/`.
+The site itself is still built by Jekyll, which copies these files through untouched.
