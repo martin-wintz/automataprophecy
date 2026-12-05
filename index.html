@@ -21,6 +21,11 @@
   .vignette h2{font-weight:400;letter-spacing:.34em;text-transform:uppercase;font-size:clamp(15px,2vw,24px);margin:0 0 .5em}
   .vignette span{color:#b7ae9b;font-size:clamp(13px,1.2vw,16px);font-style:italic}
   .more{text-align:center;color:#5f5a4d;letter-spacing:.3em;text-transform:uppercase;font:12px system-ui,sans-serif;padding:4vh 0 0}
+  .pack{text-align:center;padding:9vh 0 0}
+  .pack h3{font:12px system-ui,sans-serif;letter-spacing:.3em;text-transform:uppercase;color:#6f6959;font-weight:400;margin:0 0 3vh}
+  .slots{display:flex;gap:2.2em;justify-content:center;flex-wrap:wrap;font-style:italic;font-size:clamp(15px,1.5vw,19px);color:#dfe5ee}
+  .slots .none{color:#3d3a33}
+  .pack p{color:#5f5a4d;font-style:italic;font-size:14px;margin:3vh 0 0}
   footer{text-align:center;padding:6vh 8vw 8vh;font:12px system-ui,sans-serif;letter-spacing:.18em;text-transform:uppercase;color:#6f6959}
   footer a{text-decoration:none;border-bottom:1px solid #3a372f;padding-bottom:2px}
   footer a:hover{color:#e9e3d6}
@@ -37,9 +42,22 @@
     <div><h2>I. The Still Lake</h2><span>The sky above them is empty. The sky in the water is not.</span></div>
   </a>
   <div class="more">More are coming</div>
+  <section class="pack" aria-label="The pack">
+    <h3>The pack</h3>
+    <div class="slots" id="slots"></div>
+    <p id="packnote"></p>
+  </section>
 </main>
 <footer>
   <a href="archive/">Archive: the graphic novel, 2021</a>
 </footer>
+<script type="module">
+  import { CATALOG, loadPack } from './lib/catalog.js';
+  const have = loadPack();
+  document.getElementById('slots').innerHTML = CATALOG.map((c) => `<span class="${have.has(c.id) ? '' : 'none'}">${have.has(c.id) ? c.name : '·'}</span>`).join('');
+  document.getElementById('packnote').textContent = have.size === 0
+    ? 'Empty. Some things in these worlds can be carried out of them.'
+    : `${have.size} of ${CATALOG.length} carried.`;
+</script>
 </body>
 </html>
