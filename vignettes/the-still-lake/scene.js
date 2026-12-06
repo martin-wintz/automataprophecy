@@ -17,7 +17,7 @@ import { Builder, rng, curve } from '../../lib/build.js';
 
 // The second stage is a "take": a module that may bend the world once the
 // visitor stands at the centre. See takes/README.md. ?take=name picks one.
-const DEFAULT_TAKE = 'none';
+const DEFAULT_TAKE = 'curl';
 const takeName = (new URLSearchParams(location.search).get('take') || DEFAULT_TAKE).replace(/[^a-z0-9-]/g, '');
 let take;
 try { take = (await import(`./takes/${takeName}.js`)).default; }
