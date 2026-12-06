@@ -2,7 +2,7 @@
 // The harness: lets the builder look at a world without a headset.
 //
 //   node tools/harness.mjs <vignette> [shots] [fly] [check] [perf] [stereo] [xr]
-//        [--only=name,name] [--size=1280x720] [--time=20] [--reveal=0.5]
+//        [--only=name,name] [--size=1280x720] [--time=20] [--reveal=0.5] [--take=name] [--frames=12]
 //
 // With no mode given it runs all of them. Output goes to out/<vignette>/.
 //
@@ -36,7 +36,7 @@ const [W, H] = opt('size', '1280x720').split('x').map(Number);
 const only = opt('only', '').split(',').filter(Boolean);
 const TIME = Number(opt('time', '20'));
 const REVEAL = opt('reveal', '');
-const OUT = path.join(ROOT, 'out', vignette);
+const OUT = path.join(ROOT, 'out', vignette + (opt('take', '') ? '-' + opt('take', '') : ''));
 fs.mkdirSync(OUT, { recursive: true });
 
 // Budgets for a standalone headset. Triangles and draw calls are what the
@@ -65,7 +65,8 @@ page.on('requestfailed', (r) => consoleErrors.push(`[requestfailed] ${r.url()}`)
 let failed = false;
 const fail = (msg) => { failed = true; console.log('  FAIL ' + msg); };
 
-await page.goto(`${base}/vignettes/${vignette}/?harness`);
+const TAKE = opt('take', '');
+await page.goto(`${base}/vignettes/${vignette}/?harness${TAKE ? '&take=' + TAKE : ''}`);
 try { await page.waitForFunction(() => window.__world?.ready, null, { timeout: 60000 }); }
 catch { console.log('World never became ready.'); consoleErrors.forEach((e) => console.log('  ' + e)); await browser.close(); server.close(); process.exit(1); }
 if (REVEAL !== '') await page.evaluate((r) => { window.__world.revealOverride = r; }, Number(REVEAL));
@@ -82,7 +83,7 @@ if (run('shots')) {
   const files = [];
   for (const [name, s] of Object.entries(shots)) {
     if (only.length && !only.includes(name)) continue;
-    await page.evaluate(([s, t]) => { const w = window.__world; w.pose(s); w.frame(s.time ?? t); w.frame(s.time ?? t); }, [s, TIME]);
+    await page.evaluate(([s, t]) => { const w = window.__world; w.stageOverride = s.stage ?? null; w.pose(s); w.frame(s.time ?? t); w.frame(s.time ?? t); w.stageOverride = null; }, [s, TIME]);
     const f = path.join(dir, `${name}.png`); await shoot(f); files.push(f);
   }
   console.log(`shots: ${files.length} written to ${path.relative(ROOT, dir)}`);
@@ -107,7 +108,10 @@ if (run('fly')) {
         const pc = new w.THREE.CatmullRomCurve3(keys.map((k) => new V(...k.position)), false, 'centripetal');
         const lc = new w.THREE.CatmullRomCurve3(keys.map((k) => new V(...k.lookAt)), false, 'centripetal');
         const p = pc.getPoint(u), l = lc.getPoint(u);
-        w.setPose([p.x, p.y, p.z], [l.x, l.y, l.z], 70); w.frame(t); w.frame(t);
+        // a flight may carry a stage on every key, [build, fall], blended along the way
+        if (keys[0].stage) { const f = u * (keys.length - 1), i = Math.min(keys.length - 2, Math.floor(f)), k = f - i;
+          w.stageOverride = [0, 1].map((n) => keys[i].stage[n] + (keys[i + 1].stage[n] - keys[i].stage[n]) * k); } else w.stageOverride = null;
+        w.setPose([p.x, p.y, p.z], [l.x, l.y, l.z], 70); w.frame(t); w.frame(t); w.stageOverride = null;
       }, [fl.keys, u, u * fl.seconds]);
       const f = path.join(dir, String(i).padStart(3, '0') + '.png'); await shoot(f); files.push(f);
     }
@@ -217,7 +221,7 @@ if (run('xr')) {
     const xerr = [];
     xp.on('pageerror', (e) => xerr.push(e.message));
     await xp.addInitScript({ content: fs.readFileSync(iwer, 'utf8') + ';(() => { const d = new IWER.XRDevice(IWER.metaQuest3); d.installRuntime({ forceInstall: true }); window.__xrd = d; })();' });
-    await xp.goto(`${base}/vignettes/${vignette}/`);
+    await xp.goto(`${base}/vignettes/${vignette}/${TAKE ? '?take=' + TAKE : ''}`);
     await xp.waitForFunction(() => window.__world?.ready, null, { timeout: 60000 });
     await xp.waitForFunction(() => !document.querySelector('.ap-vr').hidden, null, { timeout: 5000 }).catch(() => {});
     await xp.evaluate(() => document.querySelector('.ap-vr').click());
