@@ -27,6 +27,7 @@
 //                            instVar = 0.35    per-instance tone variation on InstancedMesh
 //                            soft = false      true for leaves and other loose cards: both faces shade alike, from the normals given
 //                            wrap = 1          how much the haze eats into its turning edges (0 for flat cards)
+//                            rim = 1           strength of the rim light on turning edges that face the sun (none on soft or wrap = 0 things)
 //                            flat = 0.86, ink = 0.05
 //                                              the two tones it takes when slipped to line: the paper it is left as, and the pen
 //                                              line round its edge (far off, the line closes over the whole thing)
@@ -45,7 +46,7 @@
 //   bindStyle(world)       keeps U.uTime in step with world time. Safe to call more than once.
 //   LIGHT_DIR              unit Vector3 pointing from the ground toward the sun (ahead, to the right, high)
 //   GLSL                   { vertex, common } shader chunks: the shared vertex shader and the fragment
-//                          functions haze(), fogAmt(), fogDir(), sunPatch(), slipMask(), hatch(), finish()
+//                          functions haze(), fogAmt(), fogDir(), fogBank(), nearDark(), sunPatch(), slipMask(), hatch(), finish()
 //   dapple(x, z)           the sun-patch field at ground level, same numbers the shaders see; > DAPPLE_T is sunlit
 //   DAPPLE_T, FOG_K, FOG_FAR
 //
@@ -58,9 +59,12 @@ import { rng } from '../../lib/build.js';
 export const PALE = new THREE.Color(0.79, 0.79, 0.79);
 export const LIGHT_DIR = new THREE.Vector3(0.48, 1.0, -0.62).normalize();
 
-export const FOG_K = 0.0135;   // haze per metre (the curve is a little slow to start, so near things keep their darks)
+export const FOG_K = 0.0135;   // haze per metre for the drawn beings (they take only a fraction of it: see lineMaterial's fog)
 export const FOG_FAR = 185;    // nothing painted survives past this; the forest need not exist beyond it
-const FOG_RAMP = 110;
+const FOG_RAMP = 120;
+// The paint's own haze is slower to start and quicker to finish than the beings': near things keep their
+// blacks, the middle distance steps through clear greys, and the far forest burns out into the light.
+const PAINT_K = 0.0128, PAINT_POW = 1.9;
 const DAPPLE_SCALE = 1 / 110;  // one tile of the sun-patch field, in 1/metres
 
 // ---------------------------------------------------------------- the brush texture
@@ -189,20 +193,30 @@ const float DAPPLE_T = ${f(DAPPLE_T)};
 float hash21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
 // The pale light everything dissolves into, seen in direction d. Brighter toward the sun and upward.
+// Toward the sun the distance burns out to white; with your back to it the forest closes in, grey and dim.
 float haze(vec3 d){
   float az = dot(d.xz, normalize(uSun.xz));
   float sd = max(dot(d, uSun), 0.);
-  float h = .745 + .085 * az + .05 * max(d.y, 0.) + .2 * sd * sd * sd * sd;
+  float h = .65 + .175 * az + .04 * az * az + .06 * max(d.y, 0.) + .3 * sd * sd * sd * sd;
   return h + uSwell * (.07 + .2 * sd * sd);
 }
 float fogAmt(float dist){
-  float a = 1. - exp(-pow(dist * ${f(FOG_K)}, 1.25));
+  float a = 1. - exp(-pow(dist * ${f(PAINT_K)}, ${f(PAINT_POW)}));
   return mix(a, 1., smoothstep(${f(FOG_RAMP)}, ${f(FOG_FAR)}, dist));
+}
+// The haze lies in banks: some stands sit deep in it and some stand clear, so the trunks come in layers.
+// A multiplier on distance, fixed in the world.
+float fogBank(vec3 p){
+  return .7 + .75 * texture2D(uBrush, p.xz * .0067 + .13).r;
+}
+// Things close to the eye are pushed down toward black: the dark frame the bright distance is seen through.
+float nearDark(float dist){
+  return .7 + .3 * smoothstep(3., 34., dist);
 }
 // Toward the light things are eaten by it: the haze thickens that way.
 float fogDir(vec3 V){
   float t = max(dot(normalize(-V.xz + 1e-5), normalize(uSun.xz)), 0.);
-  return 1. + .45 * t * t;
+  return 1. + .2 * t * t;
 }
 // 1 where a column of sunlight passes through p. Columns slant along uSun, so a patch on the
 // floor, the lit flank of a trunk and the gap in the canopy above all line up.
@@ -227,6 +241,8 @@ float hatch(vec2 uv){
   return smoothstep(.62 - w, .62, g) * (1. - smoothstep(.66, .66 + w, g)) * smoothstep(.2, .05, w);
 }
 vec4 finish(float v, vec2 frag){
+  v = clamp(v, 0., 1.);
+  v = mix(v, v * v * (3. - 2. * v), .3);          // a little more contrast everywhere: darks down, lights up
   v += uSwell * .16 * (1. - v);
   v = mix(clamp(v, 0., 1.), uPale, uFade);
   v += (hash21(frag + fract(uTime) * 61.) - .5) * (1.6 / 255.);
@@ -238,7 +254,7 @@ const VARYINGS = /* glsl */`varying vec3 vW; varying vec3 vN; varying float vTin
 
 const PAINT_FRAG = /* glsl */`
 ${VARYINGS}
-uniform float uTone, uFog, uBrushAmt, uBrushScale, uSunAmt, uAO, uFlat, uInk, uWrap, uSoft;
+uniform float uTone, uFog, uBrushAmt, uBrushScale, uSunAmt, uAO, uFlat, uInk, uWrap, uSoft, uRimLight;
 ${COMMON}
 void main(){
   vec3 toCam = cameraPosition - vW;
@@ -253,11 +269,18 @@ void main(){
   float brush = ((b.g - .5) * .6 + (mott - .5) * 1.5 + (b.a - .5) * .2) * uBrushAmt;
 
   // soft light: sky from above, a broad glow from the sun's side, no highlight
-  float light = .64 + .2 * N.y + .3 * smoothstep(-.2, 1., dot(N.xz, normalize(uSun.xz)));
+  vec2 sunXZ = normalize(uSun.xz);
+  float facing = dot(N.xz, sunXZ);
+  float light = .52 + .2 * N.y + .5 * smoothstep(-.25, 1., facing);
   float v = uTone * vTint * (1. + brush) * light;
   v *= mix(1. - uAO, 1., smoothstep(0., 2.6, vW.y));
-  float sun = sunPatch(vW) * (.3 + .7 * smoothstep(-.3, .5, dot(N, uSun))) * uSunAmt;
-  v = mix(v, v * 2.3 + .17, sun * (1. + .6 * uSwell));
+  v *= nearDark(dist);
+  float sun = sunPatch(vW) * (.25 + .75 * smoothstep(-.3, .5, dot(N, uSun))) * uSunAmt;
+  v = mix(v, v * 3. + .3, sun * (1. + .6 * uSwell));
+  // rim light: the turning edge on the sun's side catches it, most of all when you look into the light
+  float turn = 1. - abs(dot(N, V));
+  float into = max(dot(-V.xz, sunXZ), 0.);
+  v += uRimLight * turn * turn * turn * smoothstep(-.4, .35, facing) * smoothstep(.8, .4, abs(N.y)) * (.12 + .5 * into * into) * (1. + uSwell) * (.6 + .8 * b.g);
   v = mix(v, 1., vGlow);
 
   float fogScale = uFog;
@@ -275,7 +298,7 @@ void main(){
   float hz = haze(-V), fd = fogDir(V);
   float wrap = 1. - abs(dot(N, V));
   v = mix(v, hz, wrap * wrap * wrap * (.3 * fd - .12) * uWrap);
-  v = mix(v, hz, fogAmt(dist * fogScale * fd));
+  v = mix(v, hz, fogAmt(dist * fogScale * fd * fogBank(vW)));
   gl_FragColor = finish(v, gl_FragCoord.xy);
 }`;
 
@@ -319,7 +342,7 @@ export const GLSL = { vertex: VERTEX, common: COMMON, varyings: VARYINGS };
 // ---------------------------------------------------------------- the two materials
 export function paintMaterial({
   tone = 0.5, side = THREE.FrontSide, brush = 1, brushScale = 1, fog = 1, sun = 1, ao = 0.35, instVar = 0.35, wrap = 1, soft = false,
-  flat = 0.86, ink = 0.05,
+  flat = 0.86, ink = 0.05, rim = 1,
 } = {}) {
   const m = new THREE.ShaderMaterial({
     vertexShader: VERTEX, fragmentShader: PAINT_FRAG, side,
@@ -327,6 +350,7 @@ export function paintMaterial({
       ...U,
       uTone: { value: tone }, uFog: { value: fog }, uBrushAmt: { value: brush }, uBrushScale: { value: brushScale },
       uSunAmt: { value: sun }, uAO: { value: ao }, uInstVar: { value: instVar }, uFlat: { value: flat }, uInk: { value: ink }, uWrap: { value: wrap }, uSoft: { value: soft ? 1 : 0 },
+      uRimLight: { value: wrap > 0 && !soft ? rim : 0 },
     },
   });
   m.name = 'paint';

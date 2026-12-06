@@ -19,7 +19,8 @@
 //
 // WHAT IS OUT THERE (not all of it, not in every stretch):
 //   cloth      high and far off in the canopy, the edge of a structure never reached
-//   a runner   crossing far ahead, fast, a contraption on its back; three trunks' worth
+//   a runner   early, so the visitor knows the forest is inhabited: crossing the open path ahead,
+//              fast, a contraption on its back; a few seconds, and its message arrives late
 //   the other  another led horse on a parallel track deep in the trees, with its own
 //              cloaked figure in front. It keeps pace. When you turn your head to look
 //              at its rider, the rider's head turns toward you, a beat late.

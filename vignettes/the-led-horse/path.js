@@ -6,7 +6,7 @@
 
 import * as THREE from 'three';
 
-export const SPEED = 1.35;        // a horse at a walk, m/s
+export const SPEED = 1.0;         // a horse led at an unhurried walk, m/s (was 1.35: too brisk from the saddle)
 export const DURATION = 270;      // seconds, fade to fade
 export const SEAT_HEIGHT = 1.2;   // floor of the visitor's rig above the ground: seated eye ends up about 2.35 m
 export const CORRIDOR = 4.5;      // keep trunks this far from either track
@@ -14,14 +14,14 @@ export const CORRIDOR = 4.5;      // keep trunks this far from either track
 // The beats, in ride seconds. ride.js owns what happens; the others may read these to place things.
 export const BEATS = {
   fadeIn: [0, 10],
-  cloth: 30,            // first visible, far right and high
-  runner: 64,           // crosses ahead
+  runner: 30,           // the early, unmistakable one: crosses the open path ahead, twenty seconds after the fade clears
+  cloth: 56,            // a quieter beat after it: far right and high
   otherAppears: 88,     // the other party first glimpsed on the left
-  watcher: 126,         // drawn level with the standing figure
-  tall: 146,            // the trunks that lift
+  watcher: 124,         // drawn level with the standing figure
+  tall: 148,            // the trunks that lift (three lifts over the next 25 s)
   passing: [180, 214],  // the shepherd; the rule slips
-  trade: 197,           // the instant of trading places (inside the swell)
-  fadeOut: [255, 270],
+  trade: 197,           // the instant of trading places (inside the swell), about three quarters through
+  fadeOut: [255, 270],  // 41 s of ride on the other side between the passing settling and this
 };
 
 // The clock. The party walks at SPEED except through the passing, where the robot slows "as if being
@@ -64,4 +64,4 @@ export function clearance(x, z) {
   return best;
 }
 /** The whole forest only needs to exist inside this box (with margin for what is seen at a distance). */
-export const EXTENT = { xMin: -260, xMax: 200, zMin: -(SPEED * DURATION + 220), zMax: 120 };
+export const EXTENT = { xMin: -260, xMax: 200, zMin: -584.5, zMax: 120 };

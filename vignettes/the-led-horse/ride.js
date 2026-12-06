@@ -6,7 +6,9 @@
 // (looked at = fully turned).
 //
 // THE DISCIPLINE is kept by the forest itself: nothing out there is closer than about 45 m except the
-// watcher, who stands behind a trunk, and at those distances the trunks leave only glimpses. This file
+// watcher, who stands behind a trunk, and at those distances the trunks leave only glimpses. The one thing
+// meant to be unmistakable comes early: the runner crosses the open path ahead, a second or two of clean
+// silhouette between two stretches of trunks, so the visitor knows the forest is inhabited and waits. This file
 // places things where forest.sightClear-style tests say they are glimpsed and then covered, switches
 // figures on and off only at moments when a trunk hides them, and registers `ride-*` shots at the
 // measured best and covered moments so that can be checked by eye.
@@ -16,16 +18,21 @@
 // (path.js puts the least gap there), so only the position changes, and it changes at the top of the
 // swell, inside the slip, when the near trunks are paper and the far ones are light.
 //
-// world.ride (for tests and the curious): { at(T), times, sight, other, look }.
+// THE GROUND. Everything stands on forest.groundHeight. The two parties ride a smoothed copy of it sampled
+// along the tracks (translation only: the visitor's view never pitches or rolls), and round the trade each
+// party's height is blended from one track's ground to the other's, so nothing steps up or down.
+//
+// world.ride (for tests and the curious): { at(T), heightAt(T), groundOn(track, s), times, seen, look, ... }.
 
 import * as THREE from 'three';
 import { HARNESS } from '../../lib/world.js';
-import { SEAT_HEIGHT, DURATION, BEATS, trackPoint, trackHeading, distanceAt, slowAt } from './path.js';
+import { SEAT_HEIGHT, DURATION, BEATS, SPEED, trackPoint, trackHeading, distanceAt, slowAt } from './path.js';
 import { U } from './style.js';
-import { makeMount, makeParty, makeHands, makeRunner, makeWatcher, makeTall, makeCloth, HORSE_STRIDE, RUNNER_STRIDE } from './figures.js';
+import { makeMount, makeParty, makeHands, makeRunner, makeWatcher, makeTall, makeCloth, HORSE_STRIDE, RUNNER_STRIDE, ROBOT_OFFSET } from './figures.js';
 import { createSound } from './sound.js';
 
 const TAU = Math.PI * 2;
+const ROBOT_AHEAD = -ROBOT_OFFSET.z;   // how far ahead of the horse's middle its robot walks
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
 const ss = (u) => { u = clamp(u); return u * u * (3 - 2 * u); };
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -35,7 +42,8 @@ const EYE = SEAT_HEIGHT + 1.15;            // the seated eye above the ground
 const [P0, P1] = BEATS.passing, TT = BEATS.trade;
 
 // Before Enter: a short stretch of the early ride, looped through a breath of pale light.
-const PRE_START = 13, PRE_LENGTH = 16 * HORSE_STRIDE / 1.35, PRE_FADE = 1.8;
+// A whole number of strides, so the loop closes on the same footfall; it ends before the runner's beat.
+const PRE_START = 12, PRE_LENGTH = 12 * HORSE_STRIDE / SPEED, PRE_FADE = 1.8;
 
 // The saddle. Translation only, and small: the horse's back moves more than this; the visitor gets a hint of it.
 const SADDLE_RISE = 0.005, SADDLE_ROCK = 0.003;
@@ -44,8 +52,9 @@ const SADDLE_RISE = 0.005, SADDLE_ROCK = 0.003;
 // caught up with, then keeps pace a little ahead, where a seated person can look at it without twisting.
 const OTHER_LEAD_FAR = 24, OTHER_LEAD = 8, OTHER_SETTLE = 75;
 
-// The runner: crosses the path this far ahead of where the visitor is at BEATS.runner, left to right.
-const RUNNER_AHEAD = 76, RUNNER_SPEED = 5.6, RUNNER_SLANT = 0.2, RUNNER_WINDOW = 7.5;
+// The runner: crosses the path somewhere this far ahead of where the visitor is at BEATS.runner, left to
+// right. The distance is searched for: where the open path gives the longest clean look at the crossing.
+const RUNNER_AHEAD = [42, 54], RUNNER_SPEED = 5.0, RUNNER_SLANT = 0.2, RUNNER_WINDOW = 8.5, RUNNER_OPEN = 2.6;
 
 // The cloth: ahead and to the right of where the visitor is at BEATS.cloth.
 // The spot is searched for: where the trunks leave the most of it showing over the following half minute.
@@ -57,12 +66,17 @@ const TALL_AHEAD = [50, 84], TALL_RIGHT = [54, 76], TALL_NEAREST = 64, TALL_LIFT
 const TALL_FEET = [[-2.4, 1.3], [2.6, -1.4], [2.1, 1.9]];   // the limbs that lift, in order (figures.js: feet 0, 3, 1)
 
 // The watcher: beside a trunk this far off the path on the right, tucked this far beyond it.
-const WATCHER_OFF = [5.0, 8.0], WATCHER_TUCK = 0.8, WATCHER_REVEAL = 4.5;
+const WATCHER_OFF = [5.0, 8.0], WATCHER_TUCK = 0.8, WATCHER_REVEAL = 6 / SPEED;
 
 // The passing.
 const SLIP_AHEAD = 52, SLIP_SIDE = 15, SLIP_BEHIND = 46;
 const SLIP_R0 = 12, SLIP_R1 = 34, SLIP_R2 = 46;
 const SWELL_IN = 12.5, SWELL_OUT = 13, WASH = 0.94, WASH_POWER = 6;   // WASH: how far into pale light the top of the swell goes
+
+// The ground under the tracks: sampled every G_STEP metres, smoothed over a few metres either side, and
+// read back through a smooth curve. Round the trade each party's height goes over from the ground of the
+// track it leaves to the ground of the track it arrives on, across this many seconds (inside the swell).
+const G_STEP = 1, G_SMOOTH = 4, TRADE_BLEND = 9;
 
 // Figures out of sight are not re-posed (their pose is a pure function of T, so they are right again the
 // moment they are looked at). Out of sight = outside a cone round last frame's gaze this much wider than the view.
@@ -91,7 +105,7 @@ const offsetFrom = (seat, ahead, right) => [seat.x + seat.fx * ahead + seat.rx *
 function lookFrom(seat, x, y, z) {
   const dx = x - seat.x, dz = z - seat.z, c = Math.cos(seat.h), s = Math.sin(seat.h);
   const lx = dx * c - dz * s, lz = dx * s + dz * c;
-  return [Math.atan2(-lx, -lz), Math.atan2(y - EYE, Math.hypot(lx, lz))];
+  return [Math.atan2(-lx, -lz), Math.atan2(y - EYE - (seat.y || 0), Math.hypot(lx, lz))];
 }
 
 // ---------------------------------------------------------------- what the trunks let through
@@ -131,6 +145,27 @@ export function buildRide(world) {
   const preTime = (t) => t % PRE_LENGTH;
   world.rideTime = (t) => (HARNESS ? t : world.entered ? (((t - world.enterTime) % DURATION) + DURATION) % DURATION : PRE_START + preTime(t));
 
+  // ---- the ground under the two tracks (fixed at build; pure functions of distance and of T)
+  const G0 = -16, GN = Math.ceil((distanceAt(DURATION) + OTHER_LEAD_FAR + 32 - G0) / G_STEP);
+  const groundTable = (track) => {
+    let a = new Float64Array(GN), b = new Float64Array(GN);
+    for (let i = 0; i < GN; i++) { trackPoint(track, G0 + i * G_STEP, _p); const y = forest.groundHeight(_p.x, _p.z); a[i] = Number.isFinite(y) ? y : 0; }
+    for (let n = 0; n < G_SMOOTH; n++) { for (let i = 0; i < GN; i++) b[i] = 0.25 * a[Math.max(i - 1, 0)] + 0.5 * a[i] + 0.25 * a[Math.min(i + 1, GN - 1)]; [a, b] = [b, a]; }
+    return a;
+  };
+  const GROUND = { A: groundTable('A'), B: groundTable('B') };
+  /** Smoothed ground height under a track at distance s (C1: a Catmull-Rom curve through the smoothed samples). */
+  const groundOn = (track, s) => {
+    const g = GROUND[track], u = clamp((s - G0) / G_STEP, 1, GN - 2.001), i = Math.floor(u), f = u - i;
+    const p0 = g[i - 1], p1 = g[i], p2 = g[i + 1], p3 = g[i + 2];
+    return p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)));
+  };
+  // 0 while the visitor's ground is track A's, 1 once it is track B's; the other party's is the reverse
+  const tradeBlend = (T) => ss((T - (TT - TRADE_BLEND / 2)) / TRADE_BLEND);
+  const blendedGround = (T, s, toB) => { const k = tradeBlend(T), w = toB ? k : 1 - k; return w <= 0 ? groundOn('A', s) : w >= 1 ? groundOn('B', s) : lerp(groundOn('A', s), groundOn('B', s), w); };
+  /** Height of the ground the visitor's horse stands on at ride time T. */
+  const heightAt = (T) => blendedGround(T, distanceAt(T), true);
+
   // ---- the cast
   const mountParty = makeMount();
   const other = makeParty();
@@ -157,6 +192,7 @@ export function buildRide(world) {
   // ---- where things are (all fixed at build, or pure functions of T)
   const sA = seatAt(0), sB = seatAt(0);
   const sample = (T0, T1, step, fn) => { const out = []; for (let T = T0; T <= T1 + 1e-6; T += step) out.push([T, fn(T)]); return out; };
+  const mean = (T0, T1, step, fn) => { let a = 0, n = 0; for (let T = T0; T <= T1; T += step) { a += fn(T); n++; } return a / n; };
   // the stretch of a sampled glimpse: its best moment, and the first moment after it when a trunk has it
   const bestAndCovered = (rows, width = 3) => {
     let best = 0, score = -1;
@@ -187,19 +223,40 @@ export function buildRide(world) {
 
   // the runner
   const r0 = seatAt(BEATS.runner);
-  const [rcx, rcz] = offsetFrom(r0, RUNNER_AHEAD, 0);
   const rdx = r0.rx * Math.cos(RUNNER_SLANT) + r0.fx * Math.sin(RUNNER_SLANT), rdz = r0.rz * Math.cos(RUNNER_SLANT) + r0.fz * Math.sin(RUNNER_SLANT);
+  let rcx = 0, rcz = 0;
   const runnerAt = (T, out = [0, 0]) => { out[0] = rcx + rdx * RUNNER_SPEED * (T - BEATS.runner); out[1] = rcz + rdz * RUNNER_SPEED * (T - BEATS.runner); return out; };
-  const runnerSeen = (T) => { const a = seatAt(T, sA), r = runnerAt(T); return seen(a.x, a.z, r[0], r[1], 0.35); };
+  const runnerSeen = (T) => { const a = seatAt(T, sA), r = runnerAt(T, rr0); return seen(a.x, a.z, r[0], r[1], 0.35); };
+  const rr0 = [0, 0];
+  // how long, in one unbroken stretch through the beat, the whole of it shows on the open path
+  const runnerOpen = () => {
+    let from = BEATS.runner, to = BEATS.runner;
+    if (runnerSeen(BEATS.runner) < 0.98) return [from, to];
+    while (from > BEATS.runner - RUNNER_OPEN && runnerSeen(from - 0.05) >= 0.98) from -= 0.05;
+    while (to < BEATS.runner + RUNNER_OPEN && runnerSeen(to + 0.05) >= 0.98) to += 0.05;
+    return [from, to];
+  };
+  {
+    let top = -1, best = RUNNER_AHEAD[0];
+    for (let a = RUNNER_AHEAD[0]; a <= RUNNER_AHEAD[1] + 1e-6; a += 0.5) {
+      [rcx, rcz] = offsetFrom(r0, a, 0);
+      const [from, to] = runnerOpen();
+      // a long clean crossing, and a few glimpses among the trunks to either side of it rather than none or all
+      const glimpses = mean(BEATS.runner - RUNNER_WINDOW + 1, BEATS.runner + RUNNER_WINDOW - 1, 0.1, (T) => (Math.abs(T - BEATS.runner) > RUNNER_OPEN ? runnerSeen(T) : 0));
+      const v = Math.min(to - BEATS.runner, BEATS.runner - from) * 2 + (to - from) * 0.5 + Math.min(glimpses, 0.2);
+      if (v > top) { top = v; best = a; }
+    }
+    [rcx, rcz] = offsetFrom(r0, best, 0);
+  }
+  const runnerAhead = Math.hypot(rcx - r0.x, rcz - r0.z), runnerClean = runnerOpen();
   runner.group.rotation.y = Math.atan2(-rdx, -rdz);
   // it exists only between two moments when a trunk hides it
   let runnerFrom = BEATS.runner - RUNNER_WINDOW, runnerTo = BEATS.runner + RUNNER_WINDOW;
-  for (let T = runnerFrom; T < BEATS.runner - 2; T += 0.02) if (runnerSeen(T) < 0.01) { runnerFrom = T; break; }
-  for (let T = runnerTo; T > BEATS.runner + 2; T -= 0.02) if (runnerSeen(T) < 0.01) { runnerTo = T; break; }
+  for (let T = runnerFrom; T < BEATS.runner - RUNNER_OPEN; T += 0.02) if (runnerSeen(T) < 0.01) { runnerFrom = T; break; }
+  for (let T = runnerTo; T > BEATS.runner + RUNNER_OPEN; T -= 0.02) if (runnerSeen(T) < 0.01) { runnerTo = T; break; }
 
   // the cloth
   const c0 = seatAt(BEATS.cloth);
-  const mean = (T0, T1, step, fn) => { let a = 0, n = 0; for (let T = T0; T <= T1; T += step) { a += fn(T); n++; } return a / n; };
   const search = (base, ahead, right, step, score) => {
     let best = null, top = -Infinity;
     for (let a = ahead[0]; a <= ahead[1]; a += step) for (let r = right[0]; r <= right[1]; r += step) {
@@ -236,18 +293,18 @@ export function buildRide(world) {
   // the watcher: beside a trunk on the right, on the side of it away from the visitor's approach. Of the trunks
   // that stand at the right distance from the path, take the one that keeps it hidden best until the last moments.
   const w0 = seatAt(BEATS.watcher);
-  const levelWith = (x, z, around) => { let at = around, d = Infinity; for (let T = around - 25; T < around + 25; T += 0.05) { const a = seatAt(T, sA), q = Math.hypot(a.x - x, a.z - z); if (q < d) { d = q; at = T; } } return [at, d]; };
+  const levelWith = (x, z, around) => { let at = around, d = Infinity; for (let T = around - 30; T < around + 30; T += 0.05) { const a = seatAt(T, sA), q = Math.hypot(a.x - x, a.z - z); if (q < d) { d = q; at = T; } } return [at, d]; };
   let watch = null;
   for (const t of forest.trunksNear(w0.x, w0.z, 24)) {
     const [lvl] = levelWith(t.x, t.z, BEATS.watcher), st = seatAt(lvl);
     const off = (t.x - st.x) * st.rx + (t.z - st.z) * st.rz;
     if (off < WATCHER_OFF[0] || off > WATCHER_OFF[1]) continue;
     // straight behind the trunk as seen from a dozen metres back down the path
-    const from = seatAt(lvl - 9), dx = t.x - from.x, dz = t.z - from.z, d = Math.hypot(dx, dz);
+    const from = seatAt(lvl - 12 / SPEED), dx = t.x - from.x, dz = t.z - from.z, d = Math.hypot(dx, dz);
     const x = t.x + (dx / d) * WATCHER_TUCK, z = t.z + (dz / d) * WATCHER_TUCK;
     const [level, dist] = levelWith(x, z, lvl);
     const fn = (T) => { const a = seatAt(T, sA); return seen(a.x, a.z, x, z, 0.28); };
-    const early = mean(level - 34, level - WATCHER_REVEAL, 0.1, fn), late = mean(level - 1.5, level + 0.5, 0.1, fn);
+    const early = mean(level - 46 / SPEED, level - WATCHER_REVEAL, 0.1, fn), late = mean(level - 2 / SPEED, level + 0.7 / SPEED, 0.1, fn);
     const score = 2 * late - 6 * early + t.r - Math.abs(level - BEATS.watcher) * 0.03;
     if (!watch || score > watch.score) watch = { score, x, z, level, dist, fn, early, late };
   }
@@ -258,7 +315,7 @@ export function buildRide(world) {
   watcher.group.position.set(wx, forest.groundHeight(wx, wz), wz);
   watcher.group.rotation.y = Math.atan2(-(wl.x - wx), -(wl.z - wz));
   // and it is not there at all until the last moment its trunk has the whole of it
-  let watcherFrom = watcherLevel - WATCHER_REVEAL - 30;
+  let watcherFrom = watcherLevel - WATCHER_REVEAL - 40 / SPEED;
   for (let T = watcherFrom; T < watcherLevel - WATCHER_REVEAL; T += 0.05) if (watcherSeen(T) < 0.01) watcherFrom = T;
 
   // ---- the passing: the slip, the swell, the wash of light, as functions of T
@@ -280,6 +337,7 @@ export function buildRide(world) {
 
   // ---- one frame
   const seat = seatAt(0), oth = otherAt(0);
+  seat.y = 0; oth.y = 0;
   const now = { T: 0, phase: 0, otherPhase: 0, tallPhase: 0, slow: 0, fade: 0, otherOn: false, runnerOn: false };
   let lastTall = -1;
   const eye = new THREE.Vector3(), gaze = new THREE.Vector3(), v3 = new THREE.Vector3(), inv = new THREE.Matrix4();
@@ -318,8 +376,10 @@ export function buildRide(world) {
     const breath = 0.5 + 0.5 * Math.sin(T * 1.7);
 
     // the visitor's own party
-    mountParty.group.position.set(seat.x, 0, seat.z);
+    seat.y = blendedGround(T, seat.s, true);
+    mountParty.group.position.set(seat.x, seat.y, seat.z);
     mountParty.group.rotation.y = seat.h;
+    mountParty.robot.group.position.y = blendedGround(T, seat.s + ROBOT_AHEAD, true) - seat.y;   // the robot stands on its own ground
     mountArgs.phase = now.phase; mountArgs.robotSlow = now.slow; mountArgs.breath = breath;
     mountParty.pose(mountArgs);
 
@@ -332,18 +392,20 @@ export function buildRide(world) {
     U.uSwell.value = p.swell;
     U.uSlip.value = p.amount;
     U.uSlipRadius.value = p.radius;
-    if (p.amount > 0) U.uSlipAt.value.set(seat.x + seat.fx * p.ahead + seat.rx * p.side, p.up, seat.z + seat.fz * p.ahead + seat.rz * p.side);
+    if (p.amount > 0) U.uSlipAt.value.set(seat.x + seat.fx * p.ahead + seat.rx * p.side, seat.y + p.up, seat.z + seat.fz * p.ahead + seat.rz * p.side);
 
     // the other party
     now.otherOn = T >= otherFrom;
     other.group.visible = now.otherOn;
     otherAt(T, oth);
     now.otherPhase = oth.s / HORSE_STRIDE + 0.37;
-    other.group.position.set(oth.x, 0, oth.z);
+    oth.y = blendedGround(T, oth.s, false);
+    other.group.position.set(oth.x, oth.y, oth.z);
     other.group.rotation.y = oth.h;
+    other.robot.group.position.y = blendedGround(T, oth.s + ROBOT_AHEAD, false) - oth.y;
 
     // the runner
-    now.runnerOn = T >= runnerFrom && T <= runnerTo;
+    now.runnerOn = T >= runnerFrom && T <= runnerTo && (HARNESS || world.entered);   // not in the stretch held before Enter
     runner.group.visible = now.runnerOn;
     const r = runnerAt(T, rr), rp = runner.group.position;
     rp.set(r[0], forest.groundHeight(r[0], r[1]), r[1]);
@@ -364,7 +426,7 @@ export function buildRide(world) {
     place(t);
     const ph = now.phase;
     const rise = SADDLE_RISE * Math.cos(TAU * 2 * (ph - 0.12)), rock = SADDLE_ROCK * Math.sin(TAU * (ph - 0.1));
-    mount.position.set(seat.x + seat.rx * rock - seat.fx * saddleZ, SEAT_HEIGHT + rise, seat.z + seat.rz * rock - seat.fz * saddleZ);
+    mount.position.set(seat.x + seat.rx * rock - seat.fx * saddleZ, seat.y + SEAT_HEIGHT + rise, seat.z + seat.rz * rock - seat.fz * saddleZ);
     mount.rotation.set(0, seat.h, 0);
   };
 
@@ -385,7 +447,7 @@ export function buildRide(world) {
 
     // the rider: where her head is, whether the visitor is looking that way, and the turn that would face them
     const c = Math.cos(oth.h), s = Math.sin(oth.h);
-    const hx = oth.x + s * 0.2, hy = 2.24, hz = oth.z + c * 0.2;   // her head, near enough (the saddle is 0.17 behind the horse's middle)
+    const hx = oth.x + s * 0.2, hy = oth.y + 2.24, hz = oth.z + c * 0.2;   // her head, near enough (the saddle is 0.17 behind the horse's middle)
     v3.set(hx - eye.x, hy - eye.y, hz - eye.z);
     const dist = v3.length(), toward = v3.dot(gaze) / (dist || 1);
     const looking = now.otherOn && !world.free && toward > (look.want ? LOOK_OUT : LOOK_IN);
@@ -403,7 +465,7 @@ export function buildRide(world) {
     const k = ss(look.v);
     const headYaw = clamp(yaw, -HEAD_MAX, HEAD_MAX), twist = clamp(yaw - headYaw, -TWIST_MAX, TWIST_MAX);
     look.turned = k * (headYaw + twist);
-    if (now.otherOn && inView(oth.x - Math.sin(oth.h) * 2.2, 1.2, oth.z - Math.cos(oth.h) * 2.2, 4.5)) {
+    if (now.otherOn && inView(oth.x - Math.sin(oth.h) * 2.2, oth.y + 1.2, oth.z - Math.cos(oth.h) * 2.2, 4.5)) {
       other.rider.group.rotation.y = k * twist;   // past what a neck allows, she turns in the saddle
       otherArgs.phase = now.otherPhase; otherArgs.robotSlow = now.slow; otherArgs.breath = 0.5 + 0.5 * Math.sin(T * 1.5 + 2);
       otherArgs.riderYaw = lerp(0.07 * Math.sin(T * 0.19), headYaw, k); otherArgs.riderPitch = lerp(0.03 * Math.sin(T * 0.13 + 1), pitch, k);
@@ -412,10 +474,10 @@ export function buildRide(world) {
 
     // sound: where things are for the listener, and how the passing colours it
     inv.copy(camera.matrixWorld).invert();
-    tell('other', oth.x, 1.2, oth.z);
-    tell('runner', runner.group.position.x, 1.2, runner.group.position.z);
-    tell('tall', tall.group.position.x, 3, tall.group.position.z);
-    tell('cloth', cx, 27, cz);
+    tell('other', oth.x, oth.y + 1.2, oth.z);
+    tell('runner', runner.group.position.x, runner.group.position.y + 1.2, runner.group.position.z);
+    tell('tall', tall.group.position.x, tall.group.position.y + 3, tall.group.position.z);
+    tell('cloth', cx, cloth.group.position.y + 27, cz);
     const dSlip = eye.distanceTo(U.uSlipAt.value);
     soundArgs.slip = pass.amount * clamp(1.5 - dSlip / pass.radius); soundArgs.swell = pass.swell; soundArgs.fade = now.fade;
     sound.state(soundArgs);
@@ -429,7 +491,7 @@ export function buildRide(world) {
         beats(prev.phase + 0.12, now.phase + 0.12, 2, sound.robotStep);
         // a limb of the tall lands at the end of each quarter of its cycle
         beats(prev.tallPhase + 0.03, now.tallPhase + 0.03, 4, sound.tallStep);
-        if (prev.T < BEATS.runner && T >= BEATS.runner) sound.runnerMessage();
+        if (world.entered && prev.T < BEATS.runner && T >= BEATS.runner) sound.runnerMessage();   // sound.js delays it: it arrives late
       }
       prev.T = T; prev.phase = now.phase; prev.otherPhase = now.otherPhase; prev.tallPhase = now.tallPhase;
     }
@@ -437,13 +499,23 @@ export function buildRide(world) {
 
   // ---- the harness: the measured moments, and the shots that prove them
   const times = { otherFrom, runnerFrom, runnerTo, watcherLevel, watcherFrom, watcherOff: wBest, watcherEarly: watch.early, watcherLate: watch.late, tallLifts: TALL_LIFTS.map((_, i) => tallLiftSeen(tx, tz, i)), tallDistance: [Math.hypot(tx - t0.x, tz - t0.z), Math.hypot(tx - tallEnd.x, tz - tallEnd.z)], clothDistance: Math.hypot(cx - c0.x, cz - c0.z) };
-  const lookAtThing = (T, x, y, z, dy = 0, dp = 0) => { const l = lookFrom(seatAt(T), x, y, z); return [l[0] + dy, l[1] + dp]; };
+  const lookAtThing = (T, x, y, z, dy = 0, dp = 0) => { const st = seatAt(T); st.y = heightAt(T); const l = lookFrom(st, x, y + forest.groundHeight(x, z), z); return [l[0] + dy, l[1] + dp]; };
   const S = world.shots;
   const shot = (name, time, lookDir, extra = {}) => { S['ride-' + name] = { ride: true, look: lookDir, time: Math.round(time * 100) / 100, ...extra }; };
 
-  for (const T of [4, 14, 30, 52, 100, 160, 232, 264]) shot('forward-' + T, T, [0, -0.04]);
-  shot('neck', 30.3, [0, -0.8]);
-  shot('neck-left', 30.6, [0.5, -0.6]);
+  // straight ahead at the quiet moments between the beats (named by what they are near, so they move with the beats)
+  const quiet = { 'fade-in': BEATS.fadeIn[0] + 4, clear: BEATS.fadeIn[1] + 4, 'after-runner': BEATS.runner + 12, 'after-cloth': BEATS.cloth + 18, pacing: BEATS.otherAppears + 16,
+    'before-passing': P0 - 10, after: P1 + 18, 'fade-out': BEATS.fadeOut[0] + 9 };
+  for (const [name, T] of Object.entries(quiet)) shot('forward-' + name, T, [0, -0.04]);
+  const NECK = BEATS.fadeIn[1] + 8;
+  shot('neck', NECK, [0, -0.8]);
+  shot('neck-left', NECK + 0.3, [0.5, -0.6]);
+  // the visitor's own party from the side, a free camera walking beside it, through one stride: is the walk a walk?
+  for (let k = 0; k < 8; k++) {
+    const T = NECK + (k / 8) * HORSE_STRIDE / SPEED, st = seatAt(T), y = heightAt(T);
+    const [px, pz] = offsetFrom(st, 2.2, 4.2), [lx, lz] = offsetFrom(st, 2.2, 0);   // inside the corridor, so no trunk stands between
+    S['ride-side-' + k] = { position: [px, y + 1.3, pz], lookAt: [lx, y + 1.0, lz], time: Math.round(T * 1000) / 1000, fov: 86 };
+  }
 
   {
     const g = bestAndCovered(sample(BEATS.cloth - 14, BEATS.cloth + 30, 0.25, clothSeen), 4);
@@ -454,16 +526,27 @@ export function buildRide(world) {
     shot('cloth-forward', BEATS.cloth - 10, [-0.45, 0.2]);
   }
   {
+    // the early event. On the path it is seen whole (runner-crossing, -open-in, -open-out: all straight ahead from the
+    // seat); among the trunks to either side it is glimpsed (runner-seen) and covered (runner-covered).
     const rows = sample(runnerFrom, runnerTo, 0.05, runnerSeen);
-    const g = bestAndCovered(rows.filter((r) => Math.abs(r[0] - BEATS.runner) > 1.2), 3);   // off the path, among the trunks
+    const g = bestAndCovered(rows.filter((r) => r[0] < runnerClean[0] - 0.3 || r[0] > runnerClean[1] + 0.3), 3);   // off the path, among the trunks
     times.runner = g;
+    times.runnerAhead = runnerAhead;
+    times.runnerClean = runnerClean;
+    times.runnerCleanSeconds = runnerClean[1] - runnerClean[0];
     times.runnerSeenSeconds = rows.reduce((a, r) => a + (r[1] > 0.5 ? 0.05 : 0), 0);
+    times.runnerGlimpses = rows.reduce((a, r, i) => a + (r[1] > 0.5 && !(rows[i - 1]?.[1] > 0.5) ? 1 : 0), 0);
     const at = (T) => { const r = runnerAt(T); return lookAtThing(T, r[0], 1.6, r[1]); };
+    const after = rows.find((r) => r[0] > runnerClean[1] && r[1] < 0.03) || [runnerClean[1] + 0.4];
+    shot('runner-crossing', BEATS.runner, [0, -0.03]);                     // seat forward, at the beat: whole, on the open path
+    shot('runner-open-in', runnerClean[0] + 0.1, [0, -0.03]);              // seat forward: just clear of the trunks on the left
+    shot('runner-open-out', runnerClean[1] - 0.1, [0, -0.03]);             // seat forward: about to go behind the trunks on the right
+    shot('runner-gone', after[0], [0, -0.03]);                             // seat forward: the first trunk has it
     shot('runner-seen', g.seen, [at(g.seen)[0] * 0.5, -0.03]);
     shot('runner-covered', g.covered, [at(g.covered)[0] * 0.5, -0.03]);
-    shot('runner-crossing', BEATS.runner, [0, -0.03]);
+    shot('runner-forward', g.seen, [0, -0.03]);                            // seat forward at the moment of the best glimpse
     shot('runner-before', runnerFrom - 0.3, [0.25, -0.03]);
-    shot('runner-close', g.seen, at(g.seen), { fov: 18 });
+    shot('runner-close', BEATS.runner, at(BEATS.runner), { fov: 18 });
   }
   {
     const g = bestAndCovered(sample(BEATS.otherAppears + 22, BEATS.passing[0] - 6, 0.1, otherSeen), 6);
@@ -487,14 +570,15 @@ export function buildRide(world) {
     shot('after-forward', BEATS.passing[1] + 8, [0, -0.04]);
   }
   {
-    const rows = sample(watcherLevel - 30, watcherLevel + 2, 0.1, watcherSeen);
+    const rows = sample(watcherLevel - 40 / SPEED, watcherLevel + 2, 0.1, watcherSeen);
     times.watcherSeenAt = (rows.find((r) => r[1] > 0.5) || [watcherLevel])[0];
     const at = (T, dy = 0) => lookAtThing(T, wx, 1.5, wz, dy);
-    shot('watcher-far', watcherLevel - 22, [at(watcherLevel - 22)[0] * 0.5, -0.04]);
-    shot('watcher-approach', watcherLevel - 9, [at(watcherLevel - 9)[0] * 0.6, -0.04]);
-    shot('watcher-nearly', watcherLevel - 3.5, [at(watcherLevel - 3.5)[0] * 0.75, -0.06]);
+    const far = watcherLevel - 30 / SPEED, approach = watcherLevel - 12 / SPEED, nearly = watcherLevel - 4.7 / SPEED, past = watcherLevel + 6.7 / SPEED;
+    shot('watcher-far', far, [at(far)[0] * 0.5, -0.04]);
+    shot('watcher-approach', approach, [at(approach)[0] * 0.6, -0.04]);
+    shot('watcher-nearly', nearly, [at(nearly)[0] * 0.75, -0.06]);
     shot('watcher-level', watcherLevel, [at(watcherLevel)[0] + 0.25, -0.1]);
-    shot('watcher-past', watcherLevel + 5, [at(watcherLevel + 5)[0], -0.08]);
+    shot('watcher-past', past, [at(past)[0], -0.08]);
   }
   {
     const lifts = TALL_LIFTS.map((a) => BEATS.tall + a);
@@ -514,16 +598,15 @@ export function buildRide(world) {
     shot('passing-left', TT - 5, [1.2, 0]);
     shot('passing-behind', P1 - 6, [Math.PI * 0.85, 0]);
   }
-  shot('fade-out', BEATS.fadeOut[0] + 9, [0, -0.04]);
 
   world.flights['ride-whole'] = { ride: true, from: 2, to: DURATION - 2, look: [0, -0.04] };
   world.flights['ride-passing'] = { ride: true, from: P0 - 2, to: P1 + 3, look: [0, -0.05] };
   world.flights['ride-trade'] = { ride: true, from: TT - 3, to: TT + 3, look: [0, -0.05] };
   world.flights['ride-left-pace'] = { ride: true, from: BEATS.otherAppears - 2, to: P0, look: [1.25, -0.02] };
   world.flights['ride-right-after'] = { ride: true, from: P1 - 4, to: BEATS.fadeOut[0] + 4, look: [-1.25, -0.02] };
-  world.flights['ride-runner'] = { ride: true, from: BEATS.runner - 4, to: BEATS.runner + 4, look: [0, -0.03] };
-  world.flights['ride-watcher'] = { ride: true, from: watcherLevel - 16, to: watcherLevel + 2, look: [-0.55, -0.05] };
+  world.flights['ride-runner'] = { ride: true, from: BEATS.runner - 3.75, to: BEATS.runner + 3.75, look: [0, -0.03] };
+  world.flights['ride-watcher'] = { ride: true, from: watcherLevel - 21 / SPEED, to: watcherLevel + 2.5 / SPEED, look: [-0.55, -0.05] };
   world.flights['ride-tall'] = { ride: true, from: BEATS.tall - 3, to: BEATS.tall + TALL_LIFTS[TALL_LIFTS.length - 1] + TALL_LIFT_SECONDS + 2, look: lookAtThing(BEATS.tall + 12, tx, 9, tz) };
 
-  world.ride = { at: seatAt, otherAt, times, look, now, pass, U, seen: { other: otherSeen, runner: runnerSeen, cloth: clothSeen, tall: tallSeen, watcher: watcherSeen }, cast: { mountParty, other, runner, watcher, tall, cloth, hands } };
+  world.ride = { at: seatAt, heightAt, groundOn, tradeBlend, otherAt, times, look, now, pass, U, seen: { other: otherSeen, runner: runnerSeen, cloth: clothSeen, tall: tallSeen, watcher: watcherSeen }, cast: { mountParty, other, runner, watcher, tall, cloth, hands } };
 }
