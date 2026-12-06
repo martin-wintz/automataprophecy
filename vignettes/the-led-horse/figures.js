@@ -650,7 +650,7 @@ export function makeRobot({ seed = 11 } = {}) {
   // hp(s, u, f): metres to its right (+X), up from the head's centre, and forward (-Z).
   const HC = RB.headC, hp = (s, u, f) => V(HC.x + s, HC.y + u, HC.z - f);
   P.part(head, (B) => {
-    const SKULL = 1.0, BLADE = 1.25, HUB = 0.7, BOSS = 1.7, MASK = 0.82, DARK = -0.2, PIT = -0.42, EYE = 0.65, NECK = 0.42;
+    const SKULL = 2.1, BROWT = 1.0, BLADE = 2.3, HUB = 1.1, BOSS = 2.4, MASK = 1.25, DARK = -0.2, PIT = -0.42, EYE = 3.1, NECK = 0.5;
     const core = hp(0, 0.02, -0.03), UP = hp(0, 9, 0), DOWN = hp(0, -9, 0), nq = V(), cq = V();
     // a quad (or, without d, a triangle) wound to face away from the point o
     const Q = (a, b, c, d, tint, o = core) => {
@@ -661,50 +661,47 @@ export function makeRobot({ seed = 11 } = {}) {
       if (flip) B.quad(a, d, c, b, tint); else B.quad(a, b, c, d, tint);
     };
 
-    // the cranium: a long gabled helmet. Ribs from brow to crest: the ridge [u, f], the chine where the roof plates
-    // turn down into the side plates [s, u, f], and the lower rim [s, u, f]. The ridge climbs all the way back to a
-    // blunt point; behind the ears the rim climbs to meet it, so the point overhangs the neck. The roof is pitched
-    // steeply enough (30 degrees) that from the saddle its far side is hidden and the ridge is the outline. The rear
-    // plates are kept flat (the last rim point lies in the plane of the other three) and turned far enough back to
-    // sit clearly on the dark side of the shadow step: nothing here should hover near it and flicker.
+    // the cranium: a domed helmet, as tall above the brow as the face is below it. Ribs from brow to rear point, each
+    // half of a cross-section: the ridge [u, f], the shoulder, the side (the widest line) and the lower rim [s, u, f].
+    // Six flat facets around (top, upper side, lower side, each side) and a centre ridge; in plan an almond, widest
+    // above the hubs, sweeping back and down to a blunt point that overhangs the neck. One seam across the crown
+    // divides the forehead plates from the rear ones; along the head each strip is one smooth plate.
     const RIB = [
-      [[0.034, 0.131], [0.058, 0.013, 0.110], [0.076, -0.004, 0.100]],
-      [[0.074, 0.062], [0.066, 0.038, 0.058], [0.091, -0.008, 0.066]],
-      [[0.081, 0.000], [0.078, 0.0356, 0.002], [0.098, -0.022, 0.012]],
-      [[0.088, -0.065], [0.086, 0.0381, -0.062], [0.090, -0.012, -0.066]],
-      [[0.103, -0.200], [0.008, 0.0982, -0.198], [0.0126, 0.076, -0.194]],
-    ].map(([r, c, e]) => [1, -1].map((sx) => [hp(0, r[0], r[1]), hp(sx * c[0], c[1], c[2]), hp(sx * e[0], e[1], e[2])]));
-    // plates: forehead, roof, temple, rear, on each side; each its own smoothing group, so every edge between them is a crease
-    const plate = (i) => (i < 3 ? 0 : 1);
+      [[0.030, 0.126], [0.040, 0.026, 0.118], [0.066, 0.016, 0.104], [0.074, 0.000, 0.100]],
+      [[0.112, 0.090], [0.046, 0.098, 0.084], [0.086, 0.050, 0.070], [0.089, 0.010, 0.066]],
+      [[0.152, 0.005], [0.056, 0.130, 0.004], [0.103, 0.062, 0.004], [0.097, 0.000, 0.012]],
+      [[0.143, -0.085], [0.052, 0.120, -0.086], [0.093, 0.058, -0.086], [0.088, -0.010, -0.074]],
+      [[0.108, -0.168], [0.034, 0.092, -0.166], [0.058, 0.054, -0.162], [0.050, 0.014, -0.140]],
+      [[0.064, -0.226], [0.007, 0.060, -0.224], [0.012, 0.050, -0.220], [0.010, 0.036, -0.206]],
+    ].map(([r, ...q]) => [1, -1].map((sx) => [hp(0, r[0], r[1]), ...q.map((e) => hp(sx * e[0], e[1], e[2]))]));
+    const CROWN = 2;
     for (let i = 0; i < RIB.length - 1; i++) {
       for (const k of [0, 1]) {
         const a = RIB[i][k], b = RIB[i + 1][k];
-        B.sg = 1 + (i === 0 ? 0 : 2) + k; Q(a[0], b[0], b[1], a[1], SKULL);
-        B.sg = 5 + plate(i) * 2 + k; Q(a[1], b[1], b[2], a[2], SKULL);
+        for (let j = 0; j < 3; j++) { B.sg = 1 + (i < CROWN ? 0 : 6) + j * 2 + k; Q(a[j], b[j], b[j + 1], a[j + 1], SKULL); }
       }
-      B.sg = 15; Q(RIB[i][0][2], RIB[i + 1][0][2], RIB[i + 1][1][2], RIB[i][1][2], DARK, UP);   // closed underneath, in shadow
+      B.sg = 15; Q(RIB[i][0][3], RIB[i + 1][0][3], RIB[i + 1][1][3], RIB[i][1][3], DARK, UP);   // closed underneath, in shadow
     }
-    {
-      const z = RIB[RIB.length - 1], a = RIB[0];
-      B.sg = 16; for (const r of [z, a]) { Q(r[0][0], r[0][1], r[0][2], null, SKULL); Q(r[0][0], r[0][2], r[1][2], null, SKULL); Q(r[0][0], r[1][2], r[1][1], null, SKULL); }
-    }
+    B.sg = 16;
+    for (const r of [RIB[RIB.length - 1], RIB[0]]) { const loop = [r[0][1], r[0][2], r[0][3], r[1][3], r[1][2], r[1][1]]; for (let i = 0; i < loop.length - 1; i++) Q(r[0][0], loop[i], loop[i + 1], null, SKULL); }
     // the seam along the ridge, brow to crest
     {
       const pts = RIB.map((r) => r[0][0].clone()), nrm = pts.map((p, i) => { const t = pts[Math.min(pts.length - 1, i + 1)].clone().sub(pts[Math.max(0, i - 1)]).normalize(); return V(0, -t.z, t.y).multiplyScalar(t.z < 0 ? -1 : 1).normalize(); });
       for (const n of nrm) if (n.y < 0) n.negate();
       pts.forEach((p, i) => p.addScaledVector(nrm[i], -0.0005));
-      B.sg = 0; ridgeLine(B, pts, nrm, 0.004, 0.0018, -0.5);
+      B.sg = 0; ridgeLine(B, pts, nrm, 0.003, 0.0016, 0.3);
     }
 
     // the brow: a heavy band round the front from temple to temple, proud of the forehead, overhanging the face
-    const BROW = [[0, 0.136, 0.036, -0.004], [0.064, 0.116, 0.031, -0.005], [0.099, 0.064, 0.013, -0.008], [0.104, 0.016, -0.006, -0.018]]; // s, f, top, bottom
+    const BROW = [[0, 0.140, 0.032, -0.010], [0.060, 0.120, 0.034, -0.006], [0.088, 0.084, 0.034, 0.004], [0.096, 0.052, 0.030, 0.012]]; // s, f, top, bottom
     for (const sx of [1, -1]) {
       const sec = BROW.map(([s, f, t, b]) => { const l = Math.hypot(s, f); const at = (g, u) => hp(sx * s * (1 + g / l), u, f * (1 + g / l)); return [at(-0.006, t), at(0, t), at(0.003, b), at(-0.034, b + 0.004)]; });
       for (let i = 0; i < sec.length - 1; i++) {
         const a = sec[i], b = sec[i + 1];
-        B.sg = 20 + i; Q(a[0], b[0], b[1], a[1], SKULL, DOWN); Q(a[1], b[1], b[2], a[2], SKULL);
+        B.sg = 20 + i; Q(a[0], b[0], b[1], a[1], BROWT, DOWN); Q(a[1], b[1], b[2], a[2], BROWT);
         B.sg = 26; Q(a[2], b[2], b[3], a[3], DARK, UP);
       }
+      { const z = sec[sec.length - 1]; B.sg = 27; Q(z[0], z[1], z[2], z[3], BROWT, hp(0, 0.01, 0.2)); }
     }
 
     // the face under it. Rings in plan (half of each: [s, f], first and last on the centre line): the recess,
@@ -718,24 +715,27 @@ export function makeRobot({ seed = 11 } = {}) {
     };
     const band = (a, b, tint, g) => { for (let i = 0; i < a.length; i++) { const j = (i + 1) % a.length; B.sg = g + i; Q(a[i], a[j], b[j], b[i], tint, hp(0, (a[0].y + b[0].y) / 2 - HC.y, 0)); } };
     const PITR = [[0, 0.090], [0.040, 0.082], [0.068, 0.058], [0.078, 0.010], [0.068, -0.05], [0, -0.07]];
-    const PIT_TOP = 0.002, PIT_BOT = -0.050, G_TOP = 0.010, G_BOT = -0.008;
+    const PIT_TOP = 0.002, PIT_BOT = -0.060, G_TOP = 0.010, G_BOT = -0.008;
     const r0 = ring(PITR, PIT_TOP, G_TOP), r1 = ring(PITR, PIT_BOT, G_BOT);
-    const r2 = ring([[0, 0.110], [0.038, 0.094], [0.070, 0.066], [0.087, 0.012], [0.074, -0.05], [0, -0.07]], -0.053);
-    const r3 = ring([[0, 0.103], [0.034, 0.087], [0.060, 0.060], [0.074, 0.010], [0.062, -0.045], [0, -0.06]], -0.092);
-    const r4 = ring([[0, 0.064], [0.020, 0.056], [0.036, 0.040], [0.044, 0.008], [0.040, -0.03], [0, -0.04]], -0.118, 0, 0.42);
+    const r2 = ring([[0, 0.116], [0.034, 0.096], [0.068, 0.066], [0.085, 0.012], [0.074, -0.05], [0, -0.07]], -0.064);
+    const r3 = ring([[0, 0.136], [0.024, 0.100], [0.054, 0.062], [0.072, 0.010], [0.062, -0.045], [0, -0.06]], -0.098);
+    const r4 = ring([[0, 0.084], [0.016, 0.066], [0.034, 0.042], [0.044, 0.008], [0.040, -0.03], [0, -0.04]], -0.134, 0, 0.42);
     band(r0, r1, PIT, 30);
     band(r1, r2, MASK, 45); band(r2, r3, MASK, 60); band(r3, r4, MASK, 75);
     B.sg = 24; { const c = hp(0, -0.123, 0.02); for (let i = 0; i < r4.length; i++) Q(c, r4[i], r4[(i + 1) % r4.length], null, 0.1, UP); }
     // the eyes: one short slanted sliver each side, on the corner of the recess, low at the nose and rising outward
     const wallAt = (sx, t, u) => {
       const i = Math.min(PITR.length - 2, Math.floor(t)), fr = t - i, s = lerp(PITR[i][0], PITR[i + 1][0], fr), f = lerp(PITR[i][1], PITR[i + 1][1], fr);
-      const [gs, gf] = grow(s, f, lerp(G_TOP, G_BOT, (PIT_TOP - u) / (PIT_TOP - PIT_BOT)) + 0.003);
+      const [gs, gf] = grow(s, f, lerp(G_TOP, G_BOT, (PIT_TOP - u) / (PIT_TOP - PIT_BOT)) + 0.003 + Math.max(0, t - 1.6) * 0.008);
       return hp(sx * gs, u, gf);
     };
     B.sg = 25;
     for (const sx of [1, -1]) {
-      const tip = wallAt(sx, 0.75, -0.043), a0 = wallAt(sx, 1, -0.043), a1 = wallAt(sx, 1, -0.035), b0 = wallAt(sx, 2, -0.040), b1 = wallAt(sx, 2, -0.029), tail = wallAt(sx, 2.5, -0.036);
-      Q(tip, a0, a1, null, EYE); Q(a0, b0, b1, a1, EYE); Q(b0, tail, b1, null, EYE);
+      // a thin plate standing a little proud of the recess wall, its tail out at the temple just ahead of the hub
+      const e = (q) => hp(sx * q[0], q[1], q[2]), o = hp(0, -0.03, 0.03);
+      const tip = e([0.038, -0.052, 0.094]), a0 = e([0.074, -0.044, 0.066]), a1 = e([0.072, -0.026, 0.068]), b0 = e([0.094, -0.040, 0.036]), b1 = e([0.094, -0.014, 0.036]), tail = e([0.099, -0.016, 0.010]);
+      Q(tip, a0, a1, null, EYE, o); Q(a0, b0, b1, a1, EYE, o); Q(b0, tail, b1, null, EYE, o);
+      Q(a1, b1, e([0.078, -0.012, 0.034]), e([0.064, -0.026, 0.064]), EYE, DOWN); Q(b1, tail, e([0.078, -0.012, 0.034]), null, EYE, DOWN);
     }
 
     // the temples: a round hub at each ear, and from it one blade raking back and a little up past the skull, like an ear laid back;
@@ -743,13 +743,13 @@ export function makeRobot({ seed = 11 } = {}) {
     for (const sx of [1, -1]) {
       const ax = V(sx, 0, 0);
       B.sg = 0;
-      const top = B.frustum(hp(sx * 0.080, -0.024, -0.016), ax, 0.026, 0.039, 0.035, 10, HUB);
+      const top = B.frustum(hp(sx * 0.082, -0.024, -0.028), ax, 0.026, 0.035, 0.031, 10, HUB);
       B.frustum(top, ax, 0.005, 0.019, 0.016, 8, BOSS);
       // the blade: a flat fin with bevelled edges (so the line finds them), turning its face more to the sky as it goes back
-      const root = hp(sx * 0.100, -0.022, -0.02), tip = hp(sx * 0.112, 0.030, -0.238), L = root.distanceTo(tip);
+      const root = hp(sx * 0.116, -0.020, -0.030), tip = hp(sx * 0.150, 0.040, -0.250), L = root.distanceTo(tip);
       const d = tip.clone().sub(root).normalize(), n0 = ax.clone().addScaledVector(d, -ax.dot(d)).normalize(), w0 = V().crossVectors(d, n0);
       if (w0.y < 0) w0.negate();
-      const st = [[0, 0.020, 0.35, 0, 0], [0.5, 0.015, 0.6, 0, 0], [1, 0.009, 0.8, 0.012, -0.008]].map(([k, hw, th, s1, s2]) => {
+      const st = [[0, 0.023, 0.85, 0, 0], [0.5, 0.018, 1.0, 0, 0], [1, 0.008, 1.15, 0.012, -0.008]].map(([k, hw, th, s1, s2]) => {
         const c = root.clone().addScaledVector(d, L * k), ht = 0.0045, bv = 0.004;
         const n = n0.clone().multiplyScalar(Math.cos(th)).addScaledVector(w0, Math.sin(th)), w = w0.clone().multiplyScalar(Math.cos(th)).addScaledVector(n0, -Math.sin(th));
         const at = (a, b, sh) => c.clone().addScaledVector(w, a).addScaledVector(n, b).addScaledVector(d, sh);
