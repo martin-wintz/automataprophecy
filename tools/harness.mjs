@@ -203,9 +203,21 @@ if (run('check')) {
     w.frame(20);
     for (let i = 0; i < 64; i++) { gl.readPixels(Math.floor((i % 8 + .5) * size.x / 8), Math.floor((Math.floor(i / 8) + .5) * size.y / 8), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px, i * 4); seen.add(px[i * 4] >> 3 | (px[i * 4 + 1] >> 3) << 5 | (px[i * 4 + 2] >> 3) << 10); }
     if (seen.size < 4) problems.push(`frame is nearly a single colour (${seen.size} distinct samples)`);
-    return { problems, meshes, verts, names, shots: Object.keys(w.shots).length, flights: Object.keys(w.flights).length, errors: w.errors };
+    // Build the sound the way the Enter button does. Nothing here can listen, but a throw while wiring
+    // the audio graph would otherwise leave the live page silent without a trace.
+    let audio = 'none';
+    if (w.audio) {
+      // Vignettes catch their own audio errors and only warn, so listen for warnings too.
+      const warned = [], warn = console.warn;
+      console.warn = (...a) => { warned.push(a.map((x) => x?.message || String(x)).join(' ')); };
+      try { const ctx = new (window.AudioContext || window.webkitAudioContext)(); w.audio(ctx); audio = 'built'; ctx.close?.(); }
+      catch (e) { warned.push(String(e?.message || e)); }
+      console.warn = warn;
+      if (warned.length) { audio = 'failed'; problems.push('sound failed to build: ' + warned.join('; ').slice(0, 400)); }
+    }
+    return { problems, meshes, verts, names, audio, shots: Object.keys(w.shots).length, flights: Object.keys(w.flights).length, errors: w.errors };
   });
-  console.log(`check: ${report.meshes} drawables, ${report.verts} vertices, ${report.shots} shots, ${report.flights} flights`);
+  console.log(`check: ${report.meshes} drawables, ${report.verts} vertices, ${report.shots} shots, ${report.flights} flights, sound ${report.audio}`);
   for (const p of [...report.problems, ...report.errors]) fail(p);
   for (const e of consoleErrors) fail(e);
   if (!report.shots) fail('no named shots; the harness has nothing to look at');
