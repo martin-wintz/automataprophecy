@@ -3,7 +3,7 @@
 //
 //   const sound = createSound(world)      installs world.audio; returns:
 //   sound.hoof(which, own)                a hoof lands. which: 0..3 (LH, LF, RH, RF); own: true for the visitor's horse
-//   sound.robotStep()                     the robot's footfall ahead
+//   sound.robotStep()                     the robot's footfall, close beside the horse's neck: low and to the left
 //   sound.place(name, x, y, z)            where a named source is, in the listener's local space (metres; -Z ahead,
 //                                         +X right). names: 'runner', 'other', 'tall', 'cloth'
 //   sound.runnerMessage()                 the runner's cryptic transmission; arrives late, like thunder
@@ -42,7 +42,7 @@ const FEET = [ // LH, LF, RH, RF: a little left/right, front/back of the rider; 
   { p: [0.25, GROUND, 0.9], f: 99, body: 0.95 },
   { p: [0.21, GROUND, -0.68], f: 121, body: 0.8 },
 ];
-const ROBOT = [-0.8, GROUND + 0.1, -4.75];
+const ROBOT = [-0.95, GROUND + 0.1, -0.85];   // ROBOT_OFFSET, less the saddle's 0.17 m (the mount's origin is under the seat)
 
 // Per named source: how it falls off with distance, how far away it stops being heard, and whether its
 // direction matters enough to pay for HRTF.
@@ -261,7 +261,7 @@ function build(ctx, world, placed, st) {
   // The visitor's own horse: a stereo placement per foot, all through one soft lowpass.
   const hoofLP = biq('lowpass', 750, 0.5); hoofLP.connect(bus);
   const footP = FEET.map((f) => { const p = stereo(); p.connect(hoofLP); setPan(p, ...local(...f.p)); return p; });
-  const robotG = ctx.createGain(); robotG.gain.value = 0.75; const robotP = stereo(); robotG.connect(robotP); robotP.connect(hoofLP);
+  const robotG = ctx.createGain(); robotG.gain.value = 0.6;   // close by now, and off to one side: kept under the hooves const robotP = stereo(); robotG.connect(robotP); robotP.connect(hoofLP);
   setPan(robotP, ...local(...ROBOT));
 
   const src = new Map(); // name -> { p, in, lp, cfg, d }
@@ -593,7 +593,7 @@ function build(ctx, world, placed, st) {
     }
   };
 
-  // ---------------------------------------------------------------- the robot, ahead and a little left
+  // ---------------------------------------------------------------- the robot, close on the left, at the horse's neck
   let robotN = 0;
   const robotStep = () => {
     if (!room()) return;

@@ -32,7 +32,7 @@ import { makeMount, makeParty, makeHands, makeRunner, makeWatcher, makeTall, mak
 import { createSound } from './sound.js';
 
 const TAU = Math.PI * 2;
-const ROBOT_AHEAD = -ROBOT_OFFSET.z;   // how far ahead of the horse's middle its robot walks
+const ROBOT_AHEAD = -ROBOT_OFFSET.z;   // how far ahead of the horse's middle its robot walks (beside the neck: about a metre)
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
 const ss = (u) => { u = clamp(u); return u * u * (3 - 2 * u); };
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -510,6 +510,26 @@ export function buildRide(world) {
   const NECK = BEATS.fadeIn[1] + 8;
   shot('neck', NECK, [0, -0.8]);
   shot('neck-left', NECK + 0.3, [0.5, -0.6]);
+  // the one who leads, found by looking down and to the left: four moments of one stride, the glances on the way
+  // there, the head alone, and the same looks through a headset's wider field (is the path ahead open?)
+  for (let k = 0; k < 4; k++) shot('robot-' + k, NECK + (k / 4) * HORSE_STRIDE / SPEED, [0.72, -0.62]);
+  shot('robot-glance-a', NECK + 0.2, [0.3, -0.25]);
+  shot('robot-glance-b', NECK + 0.5, [0.5, -0.45]);
+  shot('robot-glance-c', NECK + 0.8, [1.05, -0.5]);
+  shot('robot-glance-d', NECK + 1.1, [0.6, -0.95]);
+  shot('robot-head', NECK + 0.3, [0.8, -0.47], { fov: 30 });
+  shot('robot-ahead-wide', NECK, [0, -0.04], { fov: 100 });
+  shot('robot-down-wide', NECK + 0.3, [0.6, -0.6], { fov: 100 });
+  {
+    // the visitor's party from outside, on the robot's side: square on, three-quarter from ahead, and from behind and above
+    const st = seatAt(NECK), y = heightAt(NECK), free = (name, a, r, h, la, lr, lh, fov = 60) => {
+      const [px, pz] = offsetFrom(st, a, r), [lx, lz] = offsetFrom(st, la, lr);
+      S['ride-party-' + name] = { position: [px, y + h, pz], lookAt: [lx, y + lh, lz], time: NECK, fov };
+    };
+    free('left', 0.9, -4.2, 1.4, 0.7, 0, 1.15);
+    free('three-quarter', 4.2, -2.6, 1.6, 0.6, -0.3, 1.2);
+    free('behind', -2.6, -2.2, 2.6, 1.2, -0.6, 1.2);
+  }
   // the visitor's own party from the side, a free camera walking beside it, through one stride: is the walk a walk?
   for (let k = 0; k < 8; k++) {
     const T = NECK + (k / 8) * HORSE_STRIDE / SPEED, st = seatAt(T), y = heightAt(T);
