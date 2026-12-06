@@ -24,7 +24,7 @@
 //
 // Harness-only: a shot may carry `slip: { ahead, side, up, radius, amount, swell, fade }` (metres ahead of the
 // seat along track A at the shot's time, to the right, and up; or `at: [x, y, z]`) to show the rule slipping.
-// It writes the style uniforms only while world.rideOwnsStyle is not true, so ride.js need only set that flag.
+// Without such a shot it leaves the style uniforms alone while world.rideOwnsStyle is true, so ride.js need only set that flag.
 //
 // Cost: trunks, ferns and understory are InstancedMesh, cut into slabs along the ride and switched off past
 // the haze; near slabs carry trunks with branch stubs, far ones plain prisms. All the light (shafts, blooms)
@@ -567,8 +567,8 @@ export function buildForest(world) {
       s.saplingMesh.visible = seen && s.saplingMesh.userData.any;
       s.fernMesh.visible = seen && dz < FERN_FAR && s.fernMesh.userData.any;
     }
-    // harness: a shot may ask for a slip so its look can be judged. The ride, once it exists, owns these uniforms.
-    if (world.rideOwnsStyle) return;
+    // harness: a shot may ask for a slip so its look can be judged. Otherwise the ride, once it exists, owns these uniforms.
+    if (world.rideOwnsStyle && !world.debugSlip) { applied = false; return; }
     const d = world.debugSlip;
     if (d) {
       if (d.at) U.uSlipAt.value.fromArray(d.at);
