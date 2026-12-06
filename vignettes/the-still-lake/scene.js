@@ -14,7 +14,14 @@
 import * as THREE from 'three';
 import { createWorld } from '../../lib/world.js';
 import { Builder, rng, curve } from '../../lib/build.js';
-import { createPack } from '../../lib/pack.js';
+
+// The second stage is a "take": a module that may bend the world once the
+// visitor stands at the centre. See takes/README.md. ?take=name picks one.
+const DEFAULT_TAKE = 'none';
+const takeName = (new URLSearchParams(location.search).get('take') || DEFAULT_TAKE).replace(/[^a-z0-9-]/g, '');
+let take;
+try { take = (await import(`./takes/${takeName}.js`)).default; }
+catch (e) { console.warn('take not found, running without one:', takeName, e); take = (await import('./takes/none.js')).default; }
 
 const world = createWorld({
   title: 'The Still Lake',
@@ -32,18 +39,47 @@ const U = {
   uSunAz: { value: SUN_AZ },
   uRipples: { value: Array.from({ length: 8 }, () => new THREE.Vector3(0, 0, -1000)) },
   uPx: { value: 800 },
+  uEnd: { value: 0 },   // 0..1, the fade to dark when a take is over
+  uBuild: { value: 0 }, // 0..1, the slow reversible build at the centre
+  uFall: { value: 0 },  // 0..1, after the point of no return
+  ...(take.uniforms || {}),
 };
 
 // ---------------------------------------------------------------- shaders
 const COMMON = /* glsl */`
 uniform float uTime;
 uniform float uReveal;
+uniform float uBuild;
+uniform float uFall;
+uniform float uEnd;
 uniform vec2 uSunAz;
 
 float hash11(float p){ p = fract(p * .1031); p *= p + 33.33; p *= p + p; return fract(p); }
 float hash21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
   return mix(mix(hash21(i), hash21(i+vec2(1,0)), f.x), mix(hash21(i+vec2(0,1)), hash21(i+vec2(1,1)), f.x), f.y); }
+
+// ---- the take's own GLSL (uniforms, helpers, and any hooks it #defines) ----
+${take.glsl || ''}
+// ---- hooks a take did not define fall back to doing nothing ----
+#ifndef TAKE_WARP
+vec3 takeWarp(vec3 p){ return p; }
+#endif
+#ifndef TAKE_SKY_BASE
+vec3 takeSkyBase(vec3 col, vec3 d){ return col; }
+#endif
+#ifndef TAKE_SKY
+vec3 takeSky(vec3 col, vec3 d){ return col; }
+#endif
+#ifndef TAKE_FOG
+float takeFog(float f, vec3 p, float dist){ return f; }
+#endif
+#ifndef TAKE_SOLID
+vec3 takeSolid(vec3 col, vec3 p, vec3 N){ return col; }
+#endif
+#ifndef TAKE_GRADE
+vec3 takeGrade(vec3 col){ return col; }
+#endif
 
 // The sky of the upper hemisphere. Everything is lit by it and fades into it.
 vec3 skyColor(vec3 d){
@@ -59,25 +95,24 @@ vec3 skyColor(vec3 d){
   c = mix(c, mix(horCold, horWarm, sw), exp(-h * (6. + 10. * sw)));
   c += vec3(.16, .03, .05) * sw * exp(-h * 4.) * .6;
   c += vec3(.012, .035, .042) * pow(s, 1.5) * exp(-h * 2.2);
-  return c;
+  return takeSkyBase(c, d);
 }
 
-// Distance haze plus a low mist lying on the water. Works in "true" space,
-// so the mirrored world fogs exactly like the one above.
-float fogAmount(vec3 cam, vec3 p){
-  float dist = length(p - cam);
+// Distance haze plus a low mist lying on the water. y0 and y1 are heights
+// above the water in the flat, unbent world; dist is the real distance.
+float fogAmount(float y0, float y1, float dist){
   float b = 1. / 34.;
-  float y0 = max(cam.y, 0.), y1 = max(p.y, 0.);
+  y0 = max(y0, 0.); y1 = max(y1, 0.);
   float dy = y1 - y0;
   float m = abs(dy) < .01 ? exp(-b * y0) : (exp(-b * y0) - exp(-b * y1)) / (b * dy);
   float od = dist * (.00017 + .00100 * m);
   return 1. - exp(-od);
 }
-vec3 fogColor(vec3 cam, vec3 p){
-  vec3 v = p - cam;
+vec3 fogColor(vec3 v){
   return skyColor(normalize(vec3(v.x, max(v.y, .03 * length(v.xz)), v.z)));
 }
 vec3 finish(vec3 c, vec2 frag){
+  c = takeGrade(c) * (1. - uEnd);
   c = 1. - exp(-c * 1.5);
   c = pow(c, vec3(1. / 2.2));
   c += (hash21(frag + fract(uTime) * 61.) - .5) / 255.;
@@ -85,21 +120,29 @@ vec3 finish(vec3 c, vec2 frag){
 }
 `;
 
+// Every vertex goes through this: mirror first (the reflection is the world
+// with its heights negated), then the take's warp. vPos is where it really is.
+const PLACE = /* glsl */`
+vec3 place(vec3 q, float mirror){ return takeWarp(vec3(q.x, q.y * mirror, q.z)); }
+`;
+
 const SOLID_VERT = /* glsl */`
 uniform float uMirror;
 attribute float aTint;
 attribute float aGlow;
-varying vec3 vTrue; varying vec3 vNor; varying float vTint; varying float vGlow;
+varying vec3 vTrue; varying vec3 vPos; varying vec3 vNor; varying float vTint; varying float vGlow;
+${COMMON}
+${PLACE}
 void main(){
   vec4 w = modelMatrix * vec4(position, 1.);
   vTrue = w.xyz; vNor = normal; vTint = aTint; vGlow = aGlow;
-  w.y *= uMirror;
-  gl_Position = projectionMatrix * viewMatrix * w;
+  vPos = place(w.xyz, uMirror);
+  gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.);
 }`;
 
 const SOLID_FRAG = /* glsl */`
 uniform float uMirror;
-varying vec3 vTrue; varying vec3 vNor; varying float vTint; varying float vGlow;
+varying vec3 vTrue; varying vec3 vPos; varying vec3 vNor; varying float vTint; varying float vGlow;
 ${COMMON}
 void main(){
   if (uMirror < 0. && vTrue.y < 0.) discard;
@@ -107,7 +150,7 @@ void main(){
   vec3 V = normalize(cam - vTrue);
   vec3 N = normalize(vNor);
   if (dot(N, V) < 0.) N = -N;
-  float dist = length(cam - vTrue);
+  float dist = length(cameraPosition - vPos);
 
   // plating: world-space panels, a few of them lit from inside
   vec2 q = abs(N.y) > .75 ? vTrue.xz : (abs(N.x) > abs(N.z) ? vTrue.zy : vTrue.xy);
@@ -135,8 +178,9 @@ void main(){
   // lamps and other things that simply shine
   col += vGlow * vec3(2.6, 1.25, .42) * (.8 + .2 * sin(uTime * 2.3 + vTrue.x * 3.1 + vTrue.z * 1.7));
 
-  float f = fogAmount(cam, vTrue);
-  col = mix(col, fogColor(cam, vTrue), f);
+  col = takeSolid(col, vTrue, N);
+  float f = takeFog(fogAmount(cam.y, vTrue.y, dist), vTrue, dist);
+  col = mix(col, fogColor((vPos - cameraPosition) * vec3(1., uMirror, 1.)), f);
   gl_FragColor = vec4(finish(col, gl_FragCoord.xy), 1.);
 }`;
 
@@ -212,21 +256,27 @@ void main(){
   float st = step(.9975, sh) * smoothstep(.45, .0, length(fract(sd) - .5)) * smoothstep(.08, .4, u.y);
   col += st * vec3(.8, .9, 1.) * (.5 + .5 * hash11(sh * 91.));
   if (below) col += celestial(d);
+  col = takeSky(col, d);
   gl_FragColor = vec4(finish(col, gl_FragCoord.xy), 1.);
 }`;
 
 const WATER_VERT = /* glsl */`
-varying vec3 vW;
-void main(){ vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+varying vec3 vW; varying vec3 vPos;
+${COMMON}
+${PLACE}
+void main(){ vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; vPos = place(w.xyz, 1.); gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.); }`;
 
 const WATER_FRAG = /* glsl */`
-varying vec3 vW;
+varying vec3 vW; varying vec3 vPos;
 uniform vec3 uRipples[8];
 ${COMMON}
 void main(){
+  // the angle the eye meets the surface at, measured on the surface as it really lies
+  vec3 Vr = normalize(cameraPosition - vPos);
+  vec3 Ns = normalize(cross(dFdx(vPos), dFdy(vPos)));
+  float c = clamp(abs(dot(Vr, Ns)), 0., 1.);
   vec3 V = normalize(cameraPosition - vW);
-  float c = clamp(V.y, 0., 1.);
-  float dist = length(cameraPosition - vW);
+  float dist = length(cameraPosition - vPos);
   // darker looking straight down, a clean mirror toward the horizon
   float a = mix(.05, .36, pow(c, 1.4));
   vec3 col = vec3(.004, .010, .018);
@@ -250,21 +300,22 @@ void main(){
 const GLOW_VERT = /* glsl */`
 uniform float uMirror;
 attribute float aA;
-varying float vA; varying vec3 vTrue;
+varying float vA; varying vec3 vTrue; varying vec3 vPos;
+${COMMON}
+${PLACE}
 void main(){
   vec4 w = modelMatrix * vec4(position, 1.);
   vTrue = w.xyz; vA = aA;
-  w.y *= uMirror;
-  gl_Position = projectionMatrix * viewMatrix * w;
+  vPos = place(w.xyz, uMirror);
+  gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.);
 }`;
 const GLOW_FRAG = /* glsl */`
 uniform float uMirror; uniform vec3 uColor; uniform float uAbove;
-varying float vA; varying vec3 vTrue;
+varying float vA; varying vec3 vTrue; varying vec3 vPos;
 ${COMMON}
 void main(){
-  vec3 cam = cameraPosition * vec3(1., uMirror, 1.);
   float k = uMirror < 0. ? smoothstep(.05, .9, uReveal) : uAbove;
-  float f = fogAmount(cam, vTrue);
+  float f = fogAmount(cameraPosition.y * uMirror, vTrue.y, length(cameraPosition - vPos));
   vec3 c = uColor * vA * k * (1. - f * .85);
   gl_FragColor = vec4(c, 1.);
 }`;
@@ -274,11 +325,10 @@ uniform float uMirror; uniform float uPx;
 attribute float aSize; attribute float aSeed;
 varying float vFog; varying float vSeed;
 ${COMMON}
+${PLACE}
 void main(){
-  vec3 p = position;
-  vec3 cam = cameraPosition * vec3(1., uMirror, 1.);
-  vFog = fogAmount(cam, p); vSeed = aSeed;
-  p.y *= uMirror;
+  vec3 p = place(position, uMirror);
+  vFog = fogAmount(cameraPosition.y * uMirror, position.y, length(cameraPosition - p)); vSeed = aSeed;
   vec4 mv = viewMatrix * vec4(p, 1.);
   gl_PointSize = clamp(aSize * uPx / max(-mv.z, .1), 1.5, 90.);
   gl_Position = projectionMatrix * mv;
@@ -320,7 +370,6 @@ function both(geometry, make, name, Ctor = THREE.Mesh) {
 
 // ---------------------------------------------------------------- the colossi
 const heads = [];
-const handsAt = []; // where each colossus rests a hand in the water
 function colossus(B, rand, base, fwd, H) {
   const up = new THREE.Vector3(0, 1, 0);
   const side = new THREE.Vector3().crossVectors(up, fwd).normalize();
@@ -374,7 +423,6 @@ function colossus(B, rand, base, fwd, H) {
       sh.clone().addScaledVector(up, -H * 0.42).addScaledVector(fwd, H * fwdReach * 0.45),
       new THREE.Vector3(sh.x + fwd.x * H * fwdReach, -H * 0.012, sh.z + fwd.z * H * fwdReach),
     ], 22);
-    handsAt.push(arm[arm.length - 1].clone().setY(0));
     B.chain(arm, (t) => H * (0.021 - 0.011 * t), 6, { gap: 0.06, joint: 0.75, tint: tint * 0.85, rand });
   }
 
@@ -455,8 +503,13 @@ function colossus(B, rand, base, fwd, H) {
     const w = h.H * 0.006, top = 9000;
     for (const ax of [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1)]) {
       const a = h.c.clone().addScaledVector(ax, -w), b = h.c.clone().addScaledVector(ax, w);
-      const c = b.clone().setY(top), d = a.clone().setY(top);
-      tri(a, b, c, 0.55, 0.55, 0.0); tri(a, c, d, 0.55, 0.0, 0.0);
+      const SEG = 48;
+      for (let k = 0; k < SEG; k++) {
+        const y0 = h.c.y + (top - h.c.y) * Math.pow(k / SEG, 2), y1 = h.c.y + (top - h.c.y) * Math.pow((k + 1) / SEG, 2);
+        const f0 = 0.55 * (1 - k / SEG), f1 = 0.55 * (1 - (k + 1) / SEG);
+        const a0 = a.clone().setY(y0), b0 = b.clone().setY(y0), a1 = a.clone().setY(y1), b1 = b.clone().setY(y1);
+        tri(a0, b0, b1, f0, f0, f1); tri(a0, b1, a1, f0, f1, f1);
+      }
     }
   });
   const g = new THREE.BufferGeometry();
@@ -470,29 +523,12 @@ function colossus(B, rand, base, fwd, H) {
   g2.renderOrder = 1;
 }
 
-// ---------------------------------------------------------------- things to find
-// Three small things from a world before this one. None is on the path.
-// Each waits under a reed with a cold light, and the light goes out when it is taken.
-const nearHands = handsAt.slice(0, 18).sort((a, b) => a.length() - b.length());
-const keySpot = nearHands[0].clone().multiplyScalar(1 - 16 / nearHands[0].length());
-const FINDS = [
-  { id: 'lake-cup', at: new THREE.Vector3(4.7, 0.06, -1.6) },
-  { id: 'lake-lens', at: new THREE.Vector3(-176, 0.06, 64) },
-  { id: 'lake-key', at: keySpot.clone().setY(0.06) },
-];
-const WALK_LIMIT = Math.max(420, keySpot.length() + 45);
-
 // ---------------------------------------------------------------- human things
 const lampPos = [], lampSize = [], lampSeed = [];
 {
   const rand = rng(77);
   const B = new Builder();
   const up = new THREE.Vector3(0, 1, 0);
-  for (const f of FINDS) {
-    const base = new THREE.Vector3(f.at.x + 0.7, -0.3, f.at.z + 0.4);
-    const lean = new THREE.Vector3((rand() - 0.5) * 0.1, 1, (rand() - 0.5) * 0.1).normalize();
-    f.light = B.frustum(base, lean, 3.9, 0.03, 0.012, 5, 0.5).clone().addScaledVector(up, 0.12);
-  }
   // the way in: two uneven rows of reed poles, some carrying a lamp
   for (let z = 292; z > 13; z -= 9 + rand() * 5) {
     for (const sgn of [-1, 1]) {
@@ -549,55 +585,20 @@ const lampPos = [], lampSize = [], lampSeed = [];
   p2.renderOrder = 1; p1.renderOrder = 4;
 }
 
-// ---------------------------------------------------------------- the pack
-let chime = null;
-{
-  const pack = createPack(world, { vignette: 'the-still-lake', sound: (k) => chime?.(k) });
-  const S = 1.7;
-  const up = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1);
-  const V = (x, y, z) => new THREE.Vector3(x * S, y * S, z * S);
-  const shapes = {
-    'lake-cup': (B) => {
-      B.frustum(V(0, -0.05, 0), up, 0.012 * S, 0.026 * S, 0.03 * S, 10);
-      B.frustum(V(0, -0.038, 0), up, 0.09 * S, 0.03 * S, 0.044 * S, 10, 0.5, 0, 0, false);
-      B.frustum(V(0, -0.034, 0), up, 0.086 * S, 0.026 * S, 0.04 * S, 10, 0.5, 0, 0, false);
-      B.torus(V(0.05, 0.008, 0), Z, 0.022 * S, 0.004 * S, 12, 4, 0.5, 0, 0.6, -1.9);
-    },
-    'lake-lens': (B) => {
-      B.torus(V(-0.036, 0, 0), Z, 0.027 * S, 0.003 * S, 18, 4);
-      B.torus(V(0.036, 0, 0), Z, 0.027 * S, 0.003 * S, 18, 4);
-      B.torus(V(0, 0.006, 0), Z, 0.011 * S, 0.0025 * S, 8, 4, 0.5, 0, 0.5, 0);
-      B.frustum(V(-0.064, 0.004, 0), new THREE.Vector3(-0.1, 0, -1).normalize(), 0.11 * S, 0.0025 * S, 0.002 * S, 4);
-      B.frustum(V(0.064, 0.004, 0), new THREE.Vector3(0.25, -0.1, -1).normalize(), 0.05 * S, 0.0025 * S, 0.002 * S, 4);
-    },
-    'lake-key': (B) => {
-      B.torus(V(0, 0.05, 0), Z, 0.02 * S, 0.0045 * S, 14, 5);
-      B.frustum(V(0, 0.03, 0), new THREE.Vector3(0, -1, 0), 0.1 * S, 0.0045 * S, 0.004 * S, 6);
-      B.box(V(0.012, -0.05, 0), V(0.01, 0, 0), V(0, 0.006, 0), V(0, 0, 0.003));
-      B.box(V(0.009, -0.066, 0), V(0.007, 0, 0), V(0, 0.004, 0), V(0, 0, 0.003));
-    },
-  };
-  const pm = (m) => mat(POINT_VERT, POINT_FRAG, { uMirror: { value: m }, uColor: { value: new THREE.Color(0.55, 0.85, 1.35) } },
-    { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-  for (const f of FINDS) {
-    const B = new Builder(); shapes[f.id](B);
-    const thing = pack.add({ id: f.id, geometry: B.geometry(), position: f.at.toArray() });
-    thing.mesh.renderOrder = 3;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(f.light.toArray(), 3));
-    g.setAttribute('aSize', new THREE.Float32BufferAttribute([1.5], 1));
-    g.setAttribute('aSeed', new THREE.Float32BufferAttribute([0.3], 1));
-    g.computeBoundingSphere();
-    f.beacon = both(g, pm, 'cold light ' + f.id, THREE.Points);
-    f.beacon[1].renderOrder = 1; f.beacon[0].renderOrder = 4;
-    for (const b of f.beacon) b.visible = !pack.have.has(f.id);
-  }
-  pack.onChange((t) => { const f = FINDS.find((x) => x.id === t.id); for (const b of f.beacon) b.visible = false; });
-}
-
 // ---------------------------------------------------------------- water
 {
-  const water = new THREE.Mesh(new THREE.CircleGeometry(30000, 64).rotateX(-Math.PI / 2),
+  const wp = [], RINGS = 150, SEGS = 128;
+  const rad = (i) => (i === 0 ? 0 : 1.5 * Math.pow(30000 / 1.5, (i - 1) / (RINGS - 1)));
+  for (let i = 0; i < RINGS; i++) for (let j = 0; j < SEGS; j++) {
+    const a0 = (j / SEGS) * Math.PI * 2, a1 = ((j + 1) / SEGS) * Math.PI * 2, r0 = rad(i), r1 = rad(i + 1);
+    const P = (r, a) => [Math.sin(a) * r, 0, Math.cos(a) * r];
+    wp.push(...P(r0, a0), ...P(r1, a0), ...P(r1, a1));
+    if (i > 0) wp.push(...P(r0, a0), ...P(r1, a1), ...P(r0, a1));
+  }
+  const wg = new THREE.BufferGeometry();
+  wg.setAttribute('position', new THREE.Float32BufferAttribute(wp, 3));
+  wg.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 30000);
+  const water = new THREE.Mesh(wg,
     mat(WATER_VERT, WATER_FRAG, {}, { transparent: true, depthWrite: false }));
   water.name = 'water';
   water.renderOrder = 2;
@@ -606,9 +607,16 @@ let chime = null;
 }
 
 // ---------------------------------------------------------------- behaviour
+// The second stage. Standing inside the ring of stones, something builds, so
+// slowly it may not be noticed; step out and it drains away. Once it has built
+// all the way there is no stepping out, and the take's "fall" runs to its end.
+const RING = 6.3;
+const stage = world.stage = { build: 0, fall: 0, after: 0, committed: false, inside: false, ending: 0 };
+const DUR = { build: 80, fall: 150, hold: 25, ...(take.durations || {}) };
+
 world.constrain = (p) => {
   const r = Math.hypot(p.x, p.z);
-  const max = WALK_LIMIT;
+  const max = stage.committed ? RING - 1.1 : 420;
   if (r > max) { p.x *= max / r; p.z *= max / r; }
 };
 
@@ -625,7 +633,37 @@ world.onUpdate((t, dt) => {
   U.uReveal.value = world.revealOverride ?? (1 - k);
   const size = world.renderer.getDrawingBufferSize(new THREE.Vector2());
   U.uPx.value = size.y / (2 * Math.tan((world.camera.fov * Math.PI) / 360)) * 0.5;
-  setTone?.(U.uReveal.value);
+
+  stage.inside = r < RING;
+  const o = world.stageOverride;
+  if (o) { stage.build = o[0]; stage.fall = o[1]; stage.committed = o[1] > 0; }
+  else if (!take.inert) {
+    if (!stage.committed) {
+      stage.build = THREE.MathUtils.clamp(stage.build + (stage.inside ? dt / DUR.build : -dt / (DUR.build * 0.4)), 0, 1);
+      if (stage.build >= 1) stage.committed = true;
+    } else if (stage.fall < 1) {
+      stage.fall = Math.min(1, stage.fall + dt / DUR.fall);
+    } else {
+      // it is over: hold, go dark, and wake at the edge of the lake again
+      stage.after += dt;
+      if (stage.after > DUR.hold) stage.ending = Math.min(1, stage.ending + dt / 7);
+      if (stage.ending >= 1 && stage.after > DUR.hold + 10) {
+        Object.assign(stage, { build: 0, fall: 0, after: 0, committed: false });
+        p.set(0, 0, 300); world.look?.(0, 0);
+      }
+    }
+    if (!stage.committed && stage.ending > 0) stage.ending = Math.max(0, stage.ending - dt / 5);
+  }
+  U.uBuild.value = stage.build; U.uFall.value = stage.fall; U.uEnd.value = o ? 0 : stage.ending;
+  take.update?.({ ...stage, t, dt, world, U });
+  setTone?.(U.uReveal.value, stage);
+});
+
+// Everything a take may build with.
+take.build?.({
+  THREE, world, scene, U, mat, both, Builder, rng, curve, colossus, heads, RING,
+  solid: (m) => mat(SOLID_VERT, SOLID_FRAG, { uMirror: { value: m } }, { side: THREE.DoubleSide }),
+  SHADERS: { COMMON, PLACE, SOLID_VERT, SOLID_FRAG, GLOW_VERT, GLOW_FRAG, POINT_VERT, POINT_FRAG },
 });
 
 // ---------------------------------------------------------------- sound
@@ -662,15 +700,7 @@ world.audio = (ctx) => {
   // what the water shows: a chord that is only there near the centre
   const high = ctx.createGain(); high.gain.value = 0; high.connect(verb);
   for (const [f, d] of [[293.7, 0], [440, 3], [587.3, -4], [659.3, 2], [880, 5], [1174.7, -3]]) voice(f, 'sine', 0.035, d).connect(high);
-  chime = (kind) => {
-    const t = ctx.currentTime;
-    const notes = kind === 'stow' ? [587.3, 880, 1174.7] : kind === 'open' ? [440] : [880];
-    notes.forEach((f, i) => {
-      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
-      const g = ctx.createGain(); g.gain.setValueAtTime(0, t + i * 0.09); g.gain.linearRampToValueAtTime(0.09, t + i * 0.09 + 0.02); g.gain.exponentialRampToValueAtTime(0.0004, t + i * 0.09 + 1.8);
-      o.connect(g); g.connect(verb); g.connect(dry); o.start(t + i * 0.09); o.stop(t + i * 0.09 + 2);
-    });
-  };
+  take.audio?.(ctx, { out, bus, verb, dry, lowpass: lp });
   setTone = (reveal) => {
     const t = ctx.currentTime;
     high.gain.setTargetAtTime(reveal * reveal * 0.9, t, 0.8);
@@ -698,9 +728,18 @@ world.shots = {
   'centre-ember': { position: [0, 1.65, 0], lookAt: [160, 150, -700] },
   'centre-cold': { position: [0, 1.65, 0], lookAt: [-300, 220, 600] },
   'under-one': { position: [300, 1.65, -260], lookAt: [480, 500, -420] },
-  'the-hand': { position: [keySpot.x * 0.97, 1.65, keySpot.z * 0.97], lookAt: [nearHands[0].x * 1.15, 260, nearHands[0].z * 1.15] },
-  'a-find': { position: [keySpot.x - 2.2, 1.65, keySpot.z + 1.6], lookAt: [keySpot.x, 1.15, keySpot.z] },
-  'the-lens': { position: [-150, 1.65, 80], lookAt: [-176, 3, 64] },
+  // the second stage, frozen at points along the way: stage is [build, fall]
+  'build-out': { position: [0, 1.65, 0], lookAt: [160, 150, -700], stage: [1, 0] },
+  'build-up': { position: [0, 1.65, 0], lookAt: [0.01, 400, -5], stage: [1, 0] },
+  'fall-25-out': { position: [0, 1.65, 0], lookAt: [160, 150, -700], stage: [1, 0.25] },
+  'fall-50-out': { position: [0, 1.65, 0], lookAt: [160, 150, -700], stage: [1, 0.5] },
+  'fall-50-up': { position: [0, 1.65, 0], lookAt: [0.01, 400, -5], stage: [1, 0.5] },
+  'fall-50-down': { position: [0, 1.65, 0], lookAt: [0.01, -400, -5], stage: [1, 0.5] },
+  'fall-75-out': { position: [0, 1.65, 0], lookAt: [-300, 220, 600], stage: [1, 0.75] },
+  'fall-100-out': { position: [0, 1.65, 0], lookAt: [160, 150, -700], stage: [1, 1] },
+  'fall-100-up': { position: [0, 1.65, 0], lookAt: [0.01, 400, -5], stage: [1, 1] },
+  'fall-100-down': { position: [0, 1.65, 0], lookAt: [0.01, -400, -5], stage: [1, 1] },
+  ...(take.shots || {}),
   'overview': { position: [900, 700, 1500], lookAt: [0, 200, 0], debug: true },
 };
 world.flights = {
@@ -713,5 +752,15 @@ world.flights = {
     { position: [0, 1.65, 0], lookAt: [0, 400, -60] },
   ] },
 };
+
+world.flights['the-fall'] = { seconds: 150, keys: [
+  { position: [0, 1.65, 0], lookAt: [160, 150, -700], stage: [1, 0] },
+  { position: [0, 1.65, 0], lookAt: [400, 300, -500], stage: [1, 0.3] },
+  { position: [0, 1.65, 0], lookAt: [300, 500, 300], stage: [1, 0.6] },
+  { position: [0, 1.65, 0], lookAt: [-200, 600, 200], stage: [1, 0.85] },
+  { position: [0, 1.65, 0], lookAt: [-100, 700, -100], stage: [1, 1] },
+] };
+Object.assign(world.flights, take.flights || {});
+world.takeName = take.name || takeName;
 
 world.start();
