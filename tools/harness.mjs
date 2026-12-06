@@ -82,7 +82,7 @@ if (run('shots')) {
   const files = [];
   for (const [name, s] of Object.entries(shots)) {
     if (only.length && !only.includes(name)) continue;
-    await page.evaluate(([s, t]) => { const w = window.__world; w.setPose(s.position, s.lookAt, s.fov || 70); w.frame(s.time ?? t); w.frame(s.time ?? t); }, [s, TIME]);
+    await page.evaluate(([s, t]) => { const w = window.__world; w.pose(s); w.frame(s.time ?? t); w.frame(s.time ?? t); }, [s, TIME]);
     const f = path.join(dir, `${name}.png`); await shoot(f); files.push(f);
   }
   console.log(`shots: ${files.length} written to ${path.relative(ROOT, dir)}`);
@@ -97,6 +97,11 @@ if (run('fly')) {
     const n = Number(opt('frames', '12')); const files = [];
     for (let i = 0; i < n; i++) {
       const u = i / (n - 1);
+      if (fl.ride) {
+        await page.evaluate(([fl, u]) => { const w = window.__world, t = fl.from + (fl.to - fl.from) * u; w.setSeat(fl.look || [0, 0], 70); w.frame(t); w.frame(t); }, [fl, u]);
+        const f = path.join(dir, String(i).padStart(3, '0') + '.png'); await shoot(f); files.push(f);
+        continue;
+      }
       await page.evaluate(([keys, u, t]) => {
         const w = window.__world, V = w.THREE.Vector3;
         const pc = new w.THREE.CatmullRomCurve3(keys.map((k) => new V(...k.position)), false, 'centripetal');
@@ -116,7 +121,7 @@ if (run('stereo')) {
   const s = shots[only[0]] || Object.values(shots)[0];
   await page.evaluate(([s, t]) => {
     const w = window.__world, T = w.THREE;
-    w.setPose(s.position, s.lookAt, 90); w.frame(t);
+    w.pose(s, 90); w.frame(s.time ?? t);
     const size = w.renderer.getSize(new T.Vector2());
     const cams = [-0.032, 0.032].map((dx, i) => {
       const c = new T.PerspectiveCamera(90, size.x / 2 / size.y, 0.1, w.camera.far);
@@ -143,7 +148,7 @@ if (run('perf')) {
   let worst = { calls: 0, triangles: 0 };
   for (const [name, s] of Object.entries(shots)) {
     const r = await page.evaluate(([s, t]) => {
-      const w = window.__world; w.setPose(s.position, s.lookAt, 70);
+      const w = window.__world; w.pose(s, 70); t = s.time ?? t;
       w.frame(t);
       const t0 = performance.now(); for (let i = 0; i < 5; i++) w.frame(t + i / 60); { const gl = w.renderer.getContext(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); }
       const ms = (performance.now() - t0) / 5;
