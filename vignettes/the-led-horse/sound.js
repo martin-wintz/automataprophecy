@@ -261,7 +261,8 @@ function build(ctx, world, placed, st) {
   // The visitor's own horse: a stereo placement per foot, all through one soft lowpass.
   const hoofLP = biq('lowpass', 750, 0.5); hoofLP.connect(bus);
   const footP = FEET.map((f) => { const p = stereo(); p.connect(hoofLP); setPan(p, ...local(...f.p)); return p; });
-  const robotG = ctx.createGain(); robotG.gain.value = 0.6;   // close by now, and off to one side: kept under the hooves const robotP = stereo(); robotG.connect(robotP); robotP.connect(hoofLP);
+  // The robot is close by and off to one side: kept under the hooves.
+  const robotG = ctx.createGain(); robotG.gain.value = 0.6; const robotP = stereo(); robotG.connect(robotP); robotP.connect(hoofLP);
   setPan(robotP, ...local(...ROBOT));
 
   const src = new Map(); // name -> { p, in, lp, cfg, d }
