@@ -33,7 +33,7 @@ const frac = (x) => x - Math.floor(x);
 // ------------------------------------------------------------------ materials (one per tone, shared)
 // The look: a flat dark-grey fill, one hard shadow step, and an ink contour where the (smoothed) surface
 // turns away from the eye. LOOK is shared by every figure; a figure may override any of it.
-const LOOK = { tone: 0.22, edge: 0.02, rim: 0.62, lift: 0.12, fog: 0.2 };
+const LOOK = { tone: 0.1, edge: 0.02, rim: 0.62, lift: 0.12, fog: 0.2 };
 const MATS = new Map();
 function ink(tone = LOOK.tone, opts = {}) {
   const o = { ...LOOK, ...opts, tone }, key = JSON.stringify(o);
@@ -301,7 +301,7 @@ const PHI0 = Math.atan2(0.06, 0.095); // pastern slope from vertical, standing
  * headDip 0..1 lowers head and neck (1 = the sketch: long and low, unhurried). breath 0..1 swells the barrel.
  */
 export function makeHorse({ ridden = false, seed = 7 } = {}) {
-  const P = new Puppet(ridden ? 'horse (ridden)' : 'horse', { tone: 0.2, center: V(0, 1, -0.2), radius: 2.2 });
+  const P = new Puppet(ridden ? 'horse (ridden)' : 'horse', { tone: 0.085, center: V(0, 1, -0.2), radius: 2.2 });
   const rand = rng(seed);
   const body = P.bone(H.bodyPivot);
 
@@ -618,7 +618,7 @@ const RB = { hip: 0.93, thighL: 0.455, shinL: 0.44, ankle: 0.075, S: V(0.21, 1.4
  * robot.hand: an Object3D where the rope is held (right hand, raised back and out).
  */
 export function makeRobot({ seed = 11 } = {}) {
-  const P = new Puppet('robot', { tone: 0.3, center: V(0, 1, 0.1), radius: 1.4 });
+  const P = new Puppet('robot', { tone: 0.13, center: V(0, 1, 0.1), radius: 1.4 });
   const rand = rng(seed);
   const pelvis = P.bone(V(0, RB.hip, 0));
   const torso = P.bone(V(0, 1.05, 0));
@@ -786,7 +786,7 @@ export function makeRope({ tail = 0.42, radius = 0.009 } = {}) {
  * the walk (drive it with sin(2*TAU*phase)). rider.eye is an Object3D between her eyes.
  */
 export function makeRider({ seed = 5 } = {}) {
-  const P = new Puppet('rider', { tone: 0.2, center: V(0, 0.2, 0), radius: 1.1 });
+  const P = new Puppet('rider', { tone: 0.09, center: V(0, 0.2, 0), radius: 1.1 });
   const rand = rng(seed); void rand;
   const pelvis = P.bone(V(0, 0, 0));
   const torso = P.bone(V(0, 0.05, 0.02));
@@ -937,7 +937,7 @@ export function makeHands() {
  * RUNNER_STRIDE metres per cycle. On its back a pack wired into plugs in its skin, with a mast and vanes.
  */
 export function makeRunner({ seed = 23 } = {}) {
-  const P = new Puppet('runner', { tone: 0.17, center: V(0, 1.1, 0), radius: 1.6 });
+  const P = new Puppet('runner', { tone: 0.07, center: V(0, 1.1, 0), radius: 1.6 });
   const pelvis = P.bone(V(0, 0.98, 0));
   const torso = P.bone(V(0, 1.02, 0));
   const head = P.bone(V(0, 1.58, -0.01));
@@ -1065,7 +1065,7 @@ function curvePts([a, b, c], n) {
  * neck too long, the head too small and tipped, the arms hanging past the knees. breath 0..1 barely moves it.
  */
 export function makeWatcher({ seed = 31 } = {}) {
-  const P = new Puppet('watcher', { tone: 0.2, center: V(0, 1.1, 0), radius: 1.4 });
+  const P = new Puppet('watcher', { tone: 0.09, center: V(0, 1.1, 0), radius: 1.4 });
   const rand = rng(seed);
   const base = P.bone(V(0, 0, 0)), chest = P.bone(V(0, 1.05, 0)), head = P.bone(V(0, 1.82, -0.01));
   P.part(base, (B) => {
