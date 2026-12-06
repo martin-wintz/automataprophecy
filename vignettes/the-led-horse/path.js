@@ -37,7 +37,7 @@ export const slowAt = (T) => SLOW_MAX * (ss((T - SLOW_IN[0]) / (SLOW_IN[1] - SLO
 export const distanceAt = (T) => SPEED * (T - SLOW_GAIN * SLOW_MAX * (ssInt(T, SLOW_IN[0], SLOW_IN[1]) - ssInt(T, SLOW_OUT[0], SLOW_OUT[1])));
 export const TRADE_S = distanceAt(BEATS.trade); // where along the tracks the trade happens
 
-const _p = new THREE.Vector3();
+const _p = new THREE.Vector3(), _q = new THREE.Vector3();
 // Lateral wander of track A as a function of distance travelled s (metres). Gentle; never sharp.
 const wander = (s) => 9 * Math.sin(s * 0.011) + 4 * Math.sin(s * 0.027 + 1.3);
 // Distance from A to B. It is at its least exactly where the trade happens, so there the two tracks run
@@ -51,7 +51,7 @@ export function trackPoint(track, s, out = new THREE.Vector3()) {
 }
 /** Heading (rotation about Y so that local -Z points along travel) at distance s. */
 export function trackHeading(track, s) {
-  const a = trackPoint(track, s - 0.5, _p).clone(), b = trackPoint(track, s + 0.5, _p);
+  const a = trackPoint(track, s - 0.5, _q), b = trackPoint(track, s + 0.5, _p);
   return Math.atan2(-(b.x - a.x), -(b.z - a.z));
 }
 /** Shortest horizontal distance from a point to either track, for keeping trunks off the paths. */

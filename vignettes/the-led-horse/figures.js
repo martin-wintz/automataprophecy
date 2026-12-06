@@ -72,7 +72,7 @@ function smoothNormals(P, N, W, ranges = [[0, W.id.length]]) {
     for (let k = 0; k < 3; k++) { const c = id[v + k] * 3; acc[c] += nx; acc[c + 1] += ny; acc[c + 2] += nz; }
   }
   for (const [v0, n] of ranges) for (let v = v0, i = v0 * 3; v < v0 + n; v++, i += 3) {
-    const c = id[v] * 3, x = acc[c], y = acc[c + 1], z = acc[c + 2], l = Math.hypot(x, y, z);
+    const c = id[v] * 3, x = acc[c], y = acc[c + 1], z = acc[c + 2], l = Math.sqrt(x * x + y * y + z * z);
     if (l > 1e-20) { N[i] = x / l; N[i + 1] = y / l; N[i + 2] = z / l; } else { N[i] = 0; N[i + 1] = 1; N[i + 2] = 0; }
   }
 }
@@ -454,14 +454,19 @@ export function makeHorse({ ridden = false, seed = 7 } = {}) {
   const TR = 11, tailPts = Array.from({ length: TR }, () => V()), tailRings = [];
   const toFig = (p) => p.sub(H.bodyPivot).applyQuaternion(S.bodyQ).add(S.bodyP); // body frame -> figure
   const sDown = V(), sAcr = V(), m0 = V(), m1 = V(), m2 = V(), m3 = V();
+  // re-swept every frame, so nothing below allocates: shared section, lock and width arrays
+  const sect = [0, 0, 0], lock = [m0, m1, m2, m3], lockW = [0, 0, 0, 0.008], strand = [m0, m1], strandW = [0.035, 0.004];
+  const neckSize = (t) => { sect[0] = lerp(0.205, 0.088, Math.pow(t, 0.7)); sect[1] = lerp(0.2, 0.1, t) + 0.05 * Math.sin(Math.PI * t); sect[2] = lerp(0.3, 0.13, Math.pow(t, 0.6)); return sect; };
+  const tailSize = (t) => { sect[0] = 0.04 + 0.07 * Math.sin(Math.PI * Math.min(1, 0.1 + t * 0.75)); sect[1] = 0.035 + 0.03 * Math.sin(Math.PI * t); sect[2] = 0.035 + 0.035 * Math.sin(Math.PI * t); return sect; };
+  const neckOpts = { capA: true, capB: false, ex: 0.9 }, tailOpts = { capA: true, capB: false };
+  const crestAt = (s, out) => { const f = s * (NR - 1), i = Math.min(NR - 2, Math.floor(f)); return out.copy(S.crest[i]).lerp(S.crest[i + 1], f - i); };
+  const rAt = (s) => S.rings[Math.round(s * (NR - 1))];
 
   function neckGeometry(B) {
-    const rings = ringsAlong(S.neckPts, (t) => [lerp(0.205, 0.088, Math.pow(t, 0.7)), lerp(0.2, 0.1, t) + 0.05 * Math.sin(Math.PI * t), lerp(0.3, 0.13, Math.pow(t, 0.6))], AX, S.rings);
-    loft(B, rings, 10, 0.5, { capA: true, capB: false, ex: 0.9 });
+    const rings = ringsAlong(S.neckPts, neckSize, AX, S.rings);
+    loft(B, rings, 10, 0.5, neckOpts);
     // the crest line where the mane grows
     for (let i = 0; i < NR; i++) (S.crest[i] || (S.crest[i] = V())).copy(rings[i].c).addScaledVector(rings[i].v, rings[i].rt * 0.96);
-    const crestAt = (s, out) => { const f = s * (NR - 1), i = Math.min(NR - 2, Math.floor(f)); return out.copy(S.crest[i]).lerp(S.crest[i + 1], f - i); };
-    const rAt = (s) => rings[Math.round(s * (NR - 1))];
     // mane strands, falling to the off (right) side and hanging with gravity
     for (const st of mane) {
       const r = rAt(st.s), sd = st.side;
@@ -473,17 +478,18 @@ export function makeHorse({ ridden = false, seed = 7 } = {}) {
       m2.copy(m1).addScaledVector(r.u, sd * (0.025 + 0.012 * w1)).addScaledVector(sDown, st.L * 0.4).addScaledVector(r.T, -0.025 + st.lean * 0.03);
       m3.copy(m2).addScaledVector(r.u, sd * (0.012 + 0.03 * w2)).addScaledVector(sDown, st.L * 0.6).addScaledVector(r.T, -0.04 + st.lean * 0.06 + 0.02 * w2);
       sAcr.copy(r.T);
-      ribbon(B, [m0, m1, m2, m3], sAcr, [st.w, st.w * 0.95, st.w * 0.6, 0.008], 0.12);
+      lockW[0] = st.w; lockW[1] = st.w * 0.95; lockW[2] = st.w * 0.6;
+      ribbon(B, lock, sAcr, lockW, 0.12);
     }
   }
   function tailGeometry(B) {
-    const rings = ringsAlong(tailPts, (t) => [0.04 + 0.07 * Math.sin(Math.PI * Math.min(1, 0.1 + t * 0.75)), 0.035 + 0.03 * Math.sin(Math.PI * t), 0.035 + 0.035 * Math.sin(Math.PI * t)], AX, tailRings);
-    loft(B, rings, 7, 0.22, { capA: true, capB: false });
+    const rings = ringsAlong(tailPts, tailSize, AX, tailRings);
+    loft(B, rings, 7, 0.22, tailOpts);
     const end = rings[TR - 1];
     for (const st of tailStrands) {
       m0.copy(end.c).addScaledVector(end.u, Math.cos(st.a) * st.r).addScaledVector(end.v, Math.sin(st.a) * st.r * 0.6);
-      m1.copy(m0).addScaledVector(end.T, st.L).add(V(S.swish * 0.03, 0, 0));
-      ribbon(B, [m0, m1], end.u, [0.035, 0.004], 0.2);
+      m1.copy(m0).addScaledVector(end.T, st.L); m1.x += S.swish * 0.03;
+      ribbon(B, strand, end.u, strandW, 0.2);
     }
   }
 
@@ -747,10 +753,11 @@ export function makeRope({ tail = 0.42, radius = 0.009 } = {}) {
   const P = new Puppet('lead rope', { tone: 0.1, center: V(), radius: 1 });
   const N = 18, NT = 6, pts = Array.from({ length: N + 1 }, () => V()), tpts = Array.from({ length: NT + 1 }, () => V());
   const rings = [], trings = [];
-  const a = V(), b = V();
+  const a = V(), b = V(), sec = [radius, radius], ropeOpts = { capA: false, capB: false }, endOpts = { capA: false, capB: true };
+  const ropeSize = () => { sec[0] = sec[1] = radius; return sec; }, endSize = (t) => { sec[0] = radius; sec[1] = radius * (1 - 0.3 * t); return sec; };
   function geometry(B) {
-    loft(B, ringsAlong(pts, () => [radius, radius], AY, rings), 4, 0.3, { capA: false, capB: false });
-    loft(B, ringsAlong(tpts, (t) => [radius, radius * (1 - 0.3 * t)], AX, trings), 4, 0.3, { capA: false, capB: true });
+    loft(B, ringsAlong(pts, ropeSize, AY, rings), 4, 0.3, ropeOpts);
+    loft(B, ringsAlong(tpts, endSize, AX, trings), 4, 0.3, endOpts);
   }
   function layout() {
     const sag = st.slack;
@@ -998,7 +1005,7 @@ export function makeRunner({ seed = 23 } = {}) {
   // The feet are planted: in stance (u < ST) the ankle moves back under the hips at exactly the running speed
   // (RUNNER_STRIDE per cycle), so with the figure carried forward at that speed it stays put on the ground.
   // In swing it is lifted and kicked up behind, then reaches forward to land. The knee is solved (two-bone IK).
-  const ST = 0.2, ANK = 0.075, Z_TD = -0.33, Z_TO = Z_TD + RUNNER_STRIDE * ST, HIP_C = 0.9, tmp = V(), bendK = V(0, 0, -1);
+  const ST = 0.2, ANK = 0.075, Z_TD = -0.33, Z_TO = Z_TD + RUNNER_STRIDE * ST, HIP_C = 0.9, tmp = V(), armE = V(), armH = V(), bendK = V(0, 0, -1);
   const ankleRel = (u, out) => {
     if (u < ST) return out.set(0, ANK, Z_TD + RUNNER_STRIDE * u);
     const s = (u - ST) / (1 - ST), e = 0.5 - 0.5 * Math.cos(Math.PI * s);
@@ -1030,8 +1037,8 @@ export function makeRunner({ seed = 23 } = {}) {
       const sw = -1.0 * Math.sin(TAU * (phase - (arm.sx > 0 ? 0 : 0.5))) + 0.2; // opposite the same-side leg
       const el = 1.55 + 0.25 * Math.sin(TAU * (phase - (arm.sx > 0 ? 0 : 0.5)));
       follow(torso, arm.S, tmp);
-      const a = tmp.clone(), e = a.clone().add(_t1.set(0.01 * arm.sx, -Math.cos(sw) * 0.28, -Math.sin(sw) * 0.28).applyQuaternion(_q1.copy(torso.q)));
-      const hnd = e.clone().add(_t1.set(-0.03 * arm.sx, -Math.cos(sw + el) * 0.25, -Math.sin(sw + el) * 0.25).applyQuaternion(_q1));
+      const a = tmp, e = armE.copy(a).add(_t1.set(0.01 * arm.sx, -Math.cos(sw) * 0.28, -Math.sin(sw) * 0.28).applyQuaternion(_q1.copy(torso.q)));
+      const hnd = armH.copy(e).add(_t1.set(-0.03 * arm.sx, -Math.cos(sw + el) * 0.25, -Math.sin(sw + el) * 0.25).applyQuaternion(_q1));
       P.aim(arm.up, a, e); P.aim(arm.fa, e, hnd);
     }
     follow(torso, head.pivot, head.p);
@@ -1198,7 +1205,7 @@ export function makeCloth({ seed = 53 } = {}) {
   const COLS = 4, ROWS = 14;
   const banners = defs.map(([x, w, y, L, z]) => ({ x, w, y, L, z, ph: rand() * TAU, g: Array.from({ length: (COLS + 1) * (ROWS + 1) }, () => V()), tat: Array.from({ length: 3 }, () => ({ c: rand(), L: 0.6 + rand() * 1.5 })) }));
   const st = { t: 0, wind: 0.5 };
-  const m0 = V(), m1 = V();
+  const m0 = V(), m1 = V(), tatter = [m0, m1], tatterW = [0, 0.05];
   function clothGeometry(B) {
     const { t, wind } = st;
     for (const bn of banners) {
@@ -1218,7 +1225,8 @@ export function makeCloth({ seed = 53 } = {}) {
         const c0 = Math.min(COLS - 1, Math.floor(tt.c * COLS)), i = ROWS * (COLS + 1) + c0;
         m0.copy(bn.g[i]).lerp(bn.g[i + 1], 0.5);
         m1.copy(m0).add(_t1.set(wind * 0.3 * Math.sin(t * 0.9 + bn.ph), -tt.L, wind * 0.4 * Math.sin(t * 0.7 + bn.ph + 1)));
-        ribbon(B, [m0, m1], AX, [bn.w / COLS * 0.6, 0.05], 0.7);
+        tatterW[0] = bn.w / COLS * 0.6;
+        ribbon(B, tatter, AX, tatterW, 0.7);
       }
     }
   }

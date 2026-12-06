@@ -64,6 +64,10 @@ const SLIP_AHEAD = 52, SLIP_SIDE = 15, SLIP_BEHIND = 46;
 const SLIP_R0 = 12, SLIP_R1 = 34, SLIP_R2 = 46;
 const SWELL_IN = 12.5, SWELL_OUT = 13, WASH = 0.94, WASH_POWER = 6;   // WASH: how far into pale light the top of the swell goes
 
+// Figures out of sight are not re-posed (their pose is a pure function of T, so they are right again the
+// moment they are looked at). Out of sight = outside a cone round last frame's gaze this much wider than the view.
+const VIEW_MARGIN = 0.35;
+
 // The other rider's head.
 const LOOK_IN = Math.cos(25 * Math.PI / 180), LOOK_OUT = Math.cos(31 * Math.PI / 180);
 const LOOK_LATE = 0.6, LOOK_EASE = 1.0, LOOK_RETURN = 1.4, HEAD_MAX = 1.4, TWIST_MAX = 0.36;
@@ -185,7 +189,7 @@ export function buildRide(world) {
   const r0 = seatAt(BEATS.runner);
   const [rcx, rcz] = offsetFrom(r0, RUNNER_AHEAD, 0);
   const rdx = r0.rx * Math.cos(RUNNER_SLANT) + r0.fx * Math.sin(RUNNER_SLANT), rdz = r0.rz * Math.cos(RUNNER_SLANT) + r0.fz * Math.sin(RUNNER_SLANT);
-  const runnerAt = (T) => [rcx + rdx * RUNNER_SPEED * (T - BEATS.runner), rcz + rdz * RUNNER_SPEED * (T - BEATS.runner)];
+  const runnerAt = (T, out = [0, 0]) => { out[0] = rcx + rdx * RUNNER_SPEED * (T - BEATS.runner); out[1] = rcz + rdz * RUNNER_SPEED * (T - BEATS.runner); return out; };
   const runnerSeen = (T) => { const a = seatAt(T, sA), r = runnerAt(T); return seen(a.x, a.z, r[0], r[1], 0.35); };
   runner.group.rotation.y = Math.atan2(-rdx, -rdz);
   // it exists only between two moments when a trunk hides it
@@ -279,11 +283,35 @@ export function buildRide(world) {
   const now = { T: 0, phase: 0, otherPhase: 0, tallPhase: 0, slow: 0, fade: 0, otherOn: false, runnerOn: false };
   let lastTall = -1;
   const eye = new THREE.Vector3(), gaze = new THREE.Vector3(), v3 = new THREE.Vector3(), inv = new THREE.Matrix4();
+  const rr = [0, 0];
+  // the reusable arguments of the per-frame poses
+  const mountArgs = { phase: 0, headDip: 1, robotSlow: 0, breath: 0 }, otherArgs = { phase: 0, headDip: 1, robotSlow: 0, breath: 0, riderYaw: 0, riderPitch: 0 };
+  const runnerArgs = { phase: 0 }, watcherArgs = { breath: 0 }, clothArgs = { t: 0, wind: 0 }, tallArgs = { phase: 0 }, soundArgs = { slip: 0, swell: 0, fade: 0 };
+
+  // What might be on screen: last frame's camera (in a headset the head pose arrives only at render), widened.
+  const view = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, half: Math.PI };
+  function updateView() {
+    if (HARNESS) return;   // the harness jumps about in time and place: pose everything, always
+    const e = camera.matrixWorld.elements, P = camera.projectionMatrix.elements;
+    view.x = e[12]; view.y = e[13]; view.z = e[14];
+    const l = Math.sqrt(e[8] * e[8] + e[9] * e[9] + e[10] * e[10]) || 1;
+    view.fx = -e[8] / l; view.fy = -e[9] / l; view.fz = -e[10] / l;
+    const th = (1 + Math.abs(P[8])) / P[0], tv = (1 + Math.abs(P[9])) / P[5];
+    view.half = Number.isFinite(th + tv) ? Math.atan(Math.sqrt(th * th + tv * tv)) + VIEW_MARGIN : Math.PI;
+  }
+  function inView(x, y, z, r) {
+    if (view.half >= Math.PI) return true;
+    const dx = x - view.x, dy = y - view.y, dz = z - view.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d <= r) return true;
+    return Math.acos(clamp((dx * view.fx + dy * view.fy + dz * view.fz) / d, -1, 1)) < view.half + Math.asin(r / d);
+  }
+  const near = (g, d) => { const dx = g.position.x - seat.x, dz = g.position.z - seat.z; return dx * dx + dz * dz < d * d; };
 
   // Everything that does not depend on where the visitor is looking.
   function place(t) {
     const T = world.rideTime(t);
     now.T = T;
+    updateView();
     seatAt(T, seat);
     now.phase = seat.s / HORSE_STRIDE;
     now.slow = slowAt(T);
@@ -292,7 +320,8 @@ export function buildRide(world) {
     // the visitor's own party
     mountParty.group.position.set(seat.x, 0, seat.z);
     mountParty.group.rotation.y = seat.h;
-    mountParty.pose({ phase: now.phase, headDip: 1, robotSlow: now.slow, breath });
+    mountArgs.phase = now.phase; mountArgs.robotSlow = now.slow; mountArgs.breath = breath;
+    mountParty.pose(mountArgs);
 
     // the style: fade, and the passing
     const p = passingAt(T);
@@ -316,19 +345,18 @@ export function buildRide(world) {
     // the runner
     now.runnerOn = T >= runnerFrom && T <= runnerTo;
     runner.group.visible = now.runnerOn;
-    const r = runnerAt(T);
-    runner.group.position.set(r[0], forest.groundHeight(r[0], r[1]), r[1]);
-    if (now.runnerOn) runner.pose({ phase: RUNNER_SPEED * (T - BEATS.runner) / RUNNER_STRIDE + 40 });
+    const r = runnerAt(T, rr), rp = runner.group.position;
+    rp.set(r[0], forest.groundHeight(r[0], r[1]), r[1]);
+    if (now.runnerOn && inView(rp.x, rp.y + 1.1, rp.z, 2)) { runnerArgs.phase = RUNNER_SPEED * (T - BEATS.runner) / RUNNER_STRIDE + 40; runner.pose(runnerArgs); }
 
-    // the standing things: drawn only while they could be seen at all
-    const near = (g, d) => { const dx = g.position.x - seat.x, dz = g.position.z - seat.z; return dx * dx + dz * dz < d * d; };
+    // the standing things: drawn only while they could be seen at all, posed only while they might be on screen
     watcher.group.visible = T >= watcherFrom && near(watcher.group, 150);
-    if (watcher.group.visible) watcher.pose({ breath });
+    if (watcher.group.visible && inView(wx, watcher.group.position.y + 1.1, wz, 1.6)) { watcherArgs.breath = breath; watcher.pose(watcherArgs); }
     cloth.group.visible = near(cloth.group, 260);
-    if (cloth.group.visible) cloth.pose({ t: T, wind: 0.55 + 0.25 * Math.sin(T * 0.23) });
+    if (cloth.group.visible && inView(cx, cloth.group.position.y + 31, cz, 24)) { clothArgs.t = T; clothArgs.wind = 0.55 + 0.25 * Math.sin(T * 0.23); cloth.pose(clothArgs); }
     tall.group.visible = near(tall.group, 240);
     now.tallPhase = tallPhase(T);
-    if (tall.group.visible && now.tallPhase !== lastTall) { tall.pose({ phase: now.tallPhase }); lastTall = now.tallPhase; }
+    if (tall.group.visible && now.tallPhase !== lastTall && inView(tx, tall.group.position.y + 17, tz, 30)) { tallArgs.phase = now.tallPhase; tall.pose(tallArgs); lastTall = now.tallPhase; }
   }
 
   // The seat: the rig's floor rides the saddle. Translation only.
@@ -343,6 +371,10 @@ export function buildRide(world) {
   // ---- the other rider's head, and everything that needs to know where the visitor is looking
   const look = { want: false, since: 0, held: false, v: 0, turned: 0 };
   const prev = { T: -1, phase: 0, otherPhase: 0, tallPhase: 0 };
+  const tell = (name, x, y, z) => { v3.set(x, y, z).applyMatrix4(inv); sound.place(name, v3.x, v3.y, v3.z); };
+  // strikes: every multiple of 1/n that a phase passed between two frames, as a foot number 0..n-1
+  const beats = (a, b, n, fn) => { for (let i = Math.floor(a * n) + 1; i <= Math.floor(b * n); i++) fn(((i % n) + n) % n); };
+  const ownHoof = (w) => sound.hoof(w, true), otherHoof = (w) => sound.hoof(w, false);
   world.onUpdate((t, dt) => {
     if (world.free) place(t);
     const T = now.T;
@@ -359,6 +391,8 @@ export function buildRide(world) {
     const looking = now.otherOn && !world.free && toward > (look.want ? LOOK_OUT : LOOK_IN);
     if (HARNESS) look.v = looking ? 1 : 0;
     else {
+      // at the trade she is carried to the other side: she starts there unturned, and has to be looked at again
+      if (prev.T < TT && T >= TT && T - prev.T < 0.25) { look.want = look.held = false; look.since = 0; look.v = 0; }
       if (looking !== look.want) { look.want = looking; look.since = 0; } else look.since += dt;
       if (look.want !== look.held && look.since >= LOOK_LATE) look.held = look.want;
       const rate = dt / (look.held ? LOOK_EASE : LOOK_RETURN);
@@ -369,34 +403,32 @@ export function buildRide(world) {
     const k = ss(look.v);
     const headYaw = clamp(yaw, -HEAD_MAX, HEAD_MAX), twist = clamp(yaw - headYaw, -TWIST_MAX, TWIST_MAX);
     look.turned = k * (headYaw + twist);
-    if (now.otherOn) {
+    if (now.otherOn && inView(oth.x - Math.sin(oth.h) * 2.2, 1.2, oth.z - Math.cos(oth.h) * 2.2, 4.5)) {
       other.rider.group.rotation.y = k * twist;   // past what a neck allows, she turns in the saddle
-      other.pose({
-        phase: now.otherPhase, headDip: 1, robotSlow: now.slow, breath: 0.5 + 0.5 * Math.sin(T * 1.5 + 2),
-        riderYaw: lerp(0.07 * Math.sin(T * 0.19), headYaw, k), riderPitch: lerp(0.03 * Math.sin(T * 0.13 + 1), pitch, k),
-      });
+      otherArgs.phase = now.otherPhase; otherArgs.robotSlow = now.slow; otherArgs.breath = 0.5 + 0.5 * Math.sin(T * 1.5 + 2);
+      otherArgs.riderYaw = lerp(0.07 * Math.sin(T * 0.19), headYaw, k); otherArgs.riderPitch = lerp(0.03 * Math.sin(T * 0.13 + 1), pitch, k);
+      other.pose(otherArgs);
     }
 
     // sound: where things are for the listener, and how the passing colours it
     inv.copy(camera.matrixWorld).invert();
-    const tell = (name, x, y, z) => { v3.set(x, y, z).applyMatrix4(inv); sound.place(name, v3.x, v3.y, v3.z); };
     tell('other', oth.x, 1.2, oth.z);
     tell('runner', runner.group.position.x, 1.2, runner.group.position.z);
     tell('tall', tall.group.position.x, 3, tall.group.position.z);
     tell('cloth', cx, 27, cz);
     const dSlip = eye.distanceTo(U.uSlipAt.value);
-    sound.state({ slip: pass.amount * clamp(1.5 - dSlip / pass.radius), swell: pass.swell, fade: now.fade });
+    soundArgs.slip = pass.amount * clamp(1.5 - dSlip / pass.radius); soundArgs.swell = pass.swell; soundArgs.fade = now.fade;
+    sound.state(soundArgs);
 
     // sound: the strikes, found by phases crossing between one frame and the next (never in the harness)
     if (!HARNESS) {
       const step = T - prev.T;
       if (step > 0 && step < 0.25) {
-        const beats = (a, b, n, fn) => { for (let i = Math.floor(a * n) + 1; i <= Math.floor(b * n); i++) fn(((i % n) + n) % n); };
-        beats(prev.phase, now.phase, 4, (w) => sound.hoof(w, true));
-        if (now.otherOn) beats(prev.otherPhase, now.otherPhase, 4, (w) => sound.hoof(w, false));
-        beats(prev.phase + 0.12, now.phase + 0.12, 2, () => sound.robotStep());
+        beats(prev.phase, now.phase, 4, ownHoof);
+        if (now.otherOn) beats(prev.otherPhase, now.otherPhase, 4, otherHoof);
+        beats(prev.phase + 0.12, now.phase + 0.12, 2, sound.robotStep);
         // a limb of the tall lands at the end of each quarter of its cycle
-        beats(prev.tallPhase + 0.03, now.tallPhase + 0.03, 4, () => sound.tallStep());
+        beats(prev.tallPhase + 0.03, now.tallPhase + 0.03, 4, sound.tallStep);
         if (prev.T < BEATS.runner && T >= BEATS.runner) sound.runnerMessage();
       }
       prev.T = T; prev.phase = now.phase; prev.otherPhase = now.otherPhase; prev.tallPhase = now.tallPhase;
