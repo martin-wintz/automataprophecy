@@ -607,71 +607,208 @@ export function makeHorse({ ridden = false, seed = 7 } = {}) {
 
 
 // ================================================================== THE ROBOT
-// A humanoid under a long cloak to the ground: round head, a band where eyes would be, the right hand
-// raised back toward the horse holding the lead. Legs are inside; the hem is pushed by them.
-const RB = { hip: 0.93, thighL: 0.455, shinL: 0.44, ankle: 0.075, S: V(0.21, 1.42, 0.01), handBind: V(0.36, 1.2, 0.36), headC: V(0, 1.705, 0), headR: 0.135 };
+// A humanoid under a long robe to the ground and a short mantle over the shoulders, the hood thrown back.
+// It is met from above and behind (the saddle, at the horse's shoulder), so the head carries the drawing:
+// a round bare crown with its seams and a port, a brow, and under the brow an inset visor strip from temple
+// to temple with two wide-set pale ovals in it. The right forearm comes out from under the mantle, the fist
+// palm-down on the lead at the waist. The legs are inside; the hem is pushed by them.
+const RB = { hip: 0.93, thighL: 0.455, shinL: 0.44, ankle: 0.075, S: V(0.21, 1.42, 0.01), E: V(0.275, 1.15, 0.085), handBind: V(0.325, 1.02, -0.215), headC: V(0, 1.705, -0.005), headR: 0.135 };
+const DEG = Math.PI / 180;
+
+// A fine raised line on a surface: two steep slopes meeting at a ridge, so the rim term inks it from most angles.
+function ridgeLine(B, pts, nrm, h, w, tint) {
+  const n = pts.length, L = [], R = [], T = [];
+  for (let i = 0; i < n; i++) {
+    const t = pts[Math.min(n - 1, i + 1)].clone().sub(pts[Math.max(0, i - 1)]).normalize(), s = t.cross(nrm[i]).normalize();
+    const k = i === 0 || i === n - 1 ? 0.2 : 1; // the ends run out into the surface
+    L.push(pts[i].clone().addScaledVector(s, -w)); R.push(pts[i].clone().addScaledVector(s, w)); T.push(pts[i].clone().addScaledVector(nrm[i], h * k));
+  }
+  for (let i = 0; i < n - 1; i++) { B.quad(L[i], T[i], T[i + 1], L[i + 1], tint); B.quad(T[i], R[i], R[i + 1], T[i + 1], tint); }
+}
 
 /**
  * makeRobot() -> { group, pose({ phase, headTurn, slow }), hand, triangles }
- * About 1.9 m tall. phase 0..1: one walking cycle (right heel strikes at 0, left at .5), ROBOT_STRIDE m per cycle.
- * headTurn in radians (+ = to its left). slow 0..1 shortens the stride and lowers the bob.
- * robot.hand: an Object3D where the rope is held (right hand, raised back and out).
+ * About 1.85 m tall. phase 0..1: one walking cycle (right heel strikes at 0, left at .5), ROBOT_STRIDE m per cycle.
+ * headTurn in radians (+ = to its left); left at 0 the head faces straight down the path whatever the body does.
+ * slow 0..1 shortens the stride and lowers the bob.
+ * robot.hand: an Object3D where the rope is held (the right fist, at the waist, a little out to its right).
  */
 export function makeRobot({ seed = 11 } = {}) {
-  const P = new Puppet('robot', { tone: 0.13, center: V(0, 1, 0.1), radius: 1.4 });
+  const P = new Puppet('robot', { tone: 0.13, center: V(0, 1, 0), radius: 1.4 });
   const rand = rng(seed);
   const pelvis = P.bone(V(0, RB.hip, 0));
   const torso = P.bone(V(0, 1.05, 0));
   const head = P.bone(V(0, 1.56, 0.0));
+
+  // ---- the head. hpt(a, f, d): a = degrees round from the face (-Z) toward its right (+X), f = degrees down
+  // from the crown, d = metres proud of the skull.
+  const HC = RB.headC, HR = RB.headR;
+  const hpt = (a, f, d = 0) => { const r = HR + d, sf = Math.sin(f * DEG); return V(HC.x + r * sf * Math.sin(a * DEG), HC.y + r * 1.04 * Math.cos(f * DEG), HC.z - r * 1.06 * sf * Math.cos(a * DEG)); };
+  const hnor = (a, f) => hpt(a, f, 1).sub(hpt(a, f, 0)).normalize();
+  const seam = (B, path, h = 0.004, w = 0.0016) => ridgeLine(B, path.map(([a, f]) => hpt(a, f, -0.0004)), path.map(([a, f]) => hnor(a, f)), h, w, -0.5);
   P.part(head, (B) => {
-    limb(B, V(0, 1.5, 0.01), V(0, 1.62, 0), 0.055, 0.055, 0.05, 0.05, 6, 0.4);
-    ball(B, RB.headC, RB.headR, 6, 12, 0.6);
-    // the band: a short collar of metal round the head at eye level, a little proud of the face
-    loft(B, [{ c: V(0, 1.68, 0.0), u: AX, v: AZ, rx: 0.145, rt: 0.142, rb: 0.155 }, { c: V(0, 1.732, 0.0), u: AX, v: AZ, rx: 0.145, rt: 0.14, rb: 0.155 }], 14, 0.12, { capA: false, capB: false });
+    const LON = 24, da = 360 / LON, F = [0, 15, 30, 45, 60, 74, 98, 118, 142, 180], BAND = 120, SKULL = 1.05;
+    const signed = (a) => Math.abs((((a + 180) % 360) + 360) % 360 - 180);
+    // the visor's lower edge: level across the face, rising behind the temples to meet the brow line in a point
+    const under = (a) => 98 - 20 * smooth((signed(a) - 72) / (BAND - 72));
+    // a skull point on row i; the brow stands a little proud over the visor, the cheek line less. `cut` = on the visor's edge
+    const sp = (a, i, cut = false) => {
+      const k = clamp((BAND + 9 - signed(a)) / 12);
+      return hpt(a, F[i] === 98 && cut ? under(a) : F[i], (F[i] === 74 ? 0.0045 : F[i] === 98 ? 0.002 : 0) * k);
+    };
+    for (let i = 0; i < F.length - 1; i++) for (let j = 0; j < LON; j++) {
+      const a0 = j * da, a1 = a0 + da, vis = signed(a0 + da / 2) < BAND;
+      if (F[i] === 74 && vis) continue; // the visor is cut out of this row
+      const a = sp(a0, i, vis), b = sp(a1, i, vis), c = sp(a1, i + 1), d = sp(a0, i + 1);
+      if (i === 0) B.tri(a, c, d, SKULL); else if (i === F.length - 2) B.tri(a, b, c, SKULL); else B.quad(a, b, c, d, SKULL);
+    }
+    // the visor: a strip set into the head from temple to temple, near black, its walls blacker
+    const DEPTH = -0.011, fl = (a, top) => hpt(a, top ? 75.5 : Math.max(75.6, under(a) - 1.5), DEPTH);
+    for (let j = -8; j < 8; j++) {
+      const a0 = j * da, a1 = a0 + da, e0 = j === -8 ? a0 + 1 : a0, e1 = j === 7 ? a1 - 1 : a1;
+      B.quad(fl(e0, 1), fl(e1, 1), fl(e1, 0), fl(e0, 0), -0.38);
+      B.quad(sp(a0, 5), sp(a1, 5), fl(e1, 1), fl(e0, 1), -0.45);
+      B.quad(fl(e0, 0), fl(e1, 0), sp(a1, 6, true), sp(a0, 6, true), -0.45);
+    }
+    // what might be eyes: two long ovals lying in the strip, set wide, reaching round to the temples, a little paler than it
+    for (const sx of [1, -1]) {
+      const a0 = sx * 62, f0 = 85.3, d = DEPTH + 0.0022, c = hpt(a0, f0, d), n = 12;
+      for (let k = 0; k < n; k++) {
+        const t0 = (k / n) * TAU, t1 = ((k + 1) / n) * TAU;
+        B.tri(c, hpt(a0 + 25 * Math.cos(t0), f0 + 6.2 * Math.sin(t0), d), hpt(a0 + 25 * Math.cos(t1), f0 + 6.2 * Math.sin(t1), d), 0.12);
+      }
+    }
+    // the crown, for whoever looks down on it: a seam fore and aft, a seam from temple to temple behind the
+    // crown, a round port off-centre on the back plate with its pin, and a few places worn pale
+    seam(B, [[0, 67], [0, 50], [0, 32], [0, 14], [180, 4], [180, 22], [180, 42], [180, 64], [180, 88], [180, 110]]);
+    seam(B, [[125, 71], [126, 53], [130, 37], [140, 24], [162, 17], [180, 15], [198, 17], [220, 24], [230, 37], [234, 53], [235, 71]]);
+    const pa = 143, pf = 47, pn = hnor(pa, pf), pc = hpt(pa, pf, -0.001);
+    const ptop = B.frustum(pc, pn, 0.005, 0.023, 0.019, 8, 0.12, 0, 0, false), pu = V().crossVectors(AY, pn).normalize(), pv = V().crossVectors(pn, pu);
+    for (let k = 0; k < 8; k++) { const t0 = (k / 8) * TAU, t1 = ((k + 1) / 8) * TAU; B.tri(ptop, ptop.clone().addScaledVector(pu, 0.019 * Math.cos(t0)).addScaledVector(pv, 0.019 * Math.sin(t0)), ptop.clone().addScaledVector(pu, 0.019 * Math.cos(t1)).addScaledVector(pv, 0.019 * Math.sin(t1)), 0.12); }
+    B.frustum(ptop, pn, 0.0025, 0.007, 0.0055, 4, 0.75);
+    for (const [a, f, wa, wf] of [[68, 57, 5, 1.3], [203, 55, 2.2, 3.5], [22, 70, 6, 1.1], [300, 40, 3, 1.6]]) {
+      B.quad(hpt(a - wa, f - wf, 0.0012), hpt(a + wa, f - wf * 0.4, 0.0012), hpt(a + wa * 0.7, f + wf, 0.0012), hpt(a - wa * 0.8, f + wf * 0.6, 0.0012), 0.9, 0.1);
+    }
+    // the neck, and the collar ring where it goes down into the cowl
+    limb(B, V(0, 1.49, 0.012), V(0, 1.6, 0.0), 0.052, 0.052, 0.047, 0.047, 7, 0.3, { capA: false, capB: false });
+    loft(B, [{ c: V(0, 1.55, 0.008), u: AX, v: AZ, rx: 0.084, rt: 0.084, rb: 0.084 }, { c: V(0, 1.572, 0.006), u: AX, v: AZ, rx: 0.066, rt: 0.066, rb: 0.066 }], 10, 0.22, { capA: false, capB: true });
   });
   P.part(torso, (B) => {
-    // the hood, thrown back: a thick cowl round the neck and the empty hood lying down the back
-    B.torus(V(0, 1.53, 0.03), V(0, 1, 0.25).normalize(), 0.12, 0.065, 14, 5, 0.42);
-    const hood = [V(0, 1.6, 0.13), V(0, 1.5, 0.2), V(0, 1.36, 0.22), V(0, 1.22, 0.2)];
-    limbPath(B, hood, (t) => [lerp(0.17, 0.01, Math.pow(t, 1.3)), lerp(0.03, 0.06, t), lerp(0.08, 0.01, t)], 7, 0.35);
+    // the hood, thrown back: its rolled edge lies round the neck, low at the throat and high behind the head,
+    // and the empty hood hangs down between the shoulders
+    const CW = 12, CT = 6, ring = [];
+    for (let i = 0; i < CW; i++) {
+      const th = (i / CW) * TAU, s = Math.sin(th), c = Math.cos(th);
+      const cen = V(0.152 * s, 1.545 - 0.04 * c, 0.05 - 0.135 * c), r = 0.047 - 0.014 * c;
+      const out = V(s, 0, -c), tan = V(0.152 * c, 0.04 * s, 0.135 * s).normalize(), up = V().crossVectors(tan, out).normalize(), row = [];
+      for (let k = 0; k < CT; k++) { const ph = (k / CT) * TAU + 0.3; row.push(cen.clone().addScaledVector(out, Math.cos(ph) * r).addScaledVector(up, Math.sin(ph) * r * 0.85)); }
+      ring.push(row);
+    }
+    for (let i = 0; i < CW; i++) for (let k = 0; k < CT; k++) { const i1 = (i + 1) % CW, k1 = (k + 1) % CT; B.quad(ring[i][k], ring[i1][k], ring[i1][k1], ring[i][k1], 0.44); }
+    const hood = [V(0, 1.57, 0.2), V(0, 1.52, 0.228), V(0, 1.45, 0.24), V(0, 1.385, 0.245), V(0, 1.36, 0.24)];
+    limbPath(B, hood, (t, i) => [[0.14, 0.135, 0.11, 0.06, 0.012][i], [0.035, 0.04, 0.04, 0.03, 0.008][i], [0.06, 0.04, 0.03, 0.02, 0.006][i]], 8, 0.46);
   });
   // legs
-  const legs = [];
+  const legs = [], open = { capA: false, capB: false };
   for (const sx of [1, -1]) {
     const Hh = V(0.1 * sx, RB.hip, 0), K = V(0.1 * sx, RB.hip - RB.thighL, -0.02), A = V(0.1 * sx, RB.ankle, 0), T = V(0.1 * sx, 0.03, -0.17);
     const leg = { sx, off: sx > 0 ? 0 : 0.5, Hh, K, A, cur: { H: Hh.clone(), K: K.clone(), A: A.clone() } };
     leg.th = P.bone(Hh, K); leg.sh = P.bone(K, A); leg.ft = P.bone(A, T);
-    P.part(leg.th, (B) => limb(B, Hh, K, 0.07, 0.07, 0.055, 0.055, 6, 0.4));
-    P.part(leg.sh, (B) => { lump(B, K, 0.06, 0.06, 0.06, 0.35); limb(B, K, A, 0.05, 0.05, 0.04, 0.04, 6, 0.4); });
+    P.part(leg.sh, (B) => limb(B, K, A, 0.05, 0.05, 0.04, 0.04, 6, 0.4, open));
     P.part(leg.ft, (B) => { lump(B, A, 0.045, 0.045, 0.045, 0.3); B.box(V(0.1 * sx, 0.04, -0.07), V(0.05, 0, 0), V(0, 0.04, 0), V(0, 0, 0.11), 0.3); });
     legs.push(leg);
   }
-  // the lead arm, in a wide sleeve
-  const S0 = RB.S, E0 = V(0.29, 1.17, 0.12), Hd = RB.handBind;
-  const up = P.bone(S0, E0), fa = P.bone(E0, Hd), hd = P.bone(Hd, Hd.clone().add(V(0.02, -0.02, 0.1)));
-  P.part(up, (B) => { lump(B, S0.clone().add(V(0.01, 0.02, 0)), 0.1, 0.08, 0.1, 0.4); limb(B, S0, E0, 0.08, 0.08, 0.075, 0.075, 7, 0.45); });
-  P.part(fa, (B) => { lump(B, E0, 0.075, 0.075, 0.075, 0.45); limbPath(B, [E0, E0.clone().lerp(Hd, 0.5), E0.clone().lerp(Hd, 0.84)], (t) => [lerp(0.07, 0.1, t * t), lerp(0.07, 0.085, t), lerp(0.07, 0.12, t * t)], 8, 0.45, { capB: false }); });
-  P.part(hd, (B) => { // a closed fist round the rope: a rounded block, the thumb along the top
-    ball(B, Hd, 0.048, 5, 8, 0.3, 1.15);
-    limb(B, Hd.clone().add(V(-0.012, 0.035, -0.03)), Hd.clone().add(V(-0.004, 0.03, 0.03)), 0.016, 0.014, 0.013, 0.012, 6, 0.3);
+  // the lead arm: the upper arm under the mantle (not drawn; nor are the thighs, under the robe), the forearm forward in a wide sleeve, the fist palm-down on the rope
+  const S0 = RB.S, E0 = RB.E, Hd = RB.handBind, fdir = Hd.clone().sub(E0).normalize();
+  const up = P.bone(S0, E0), fa = P.bone(E0, Hd), hd = P.bone(Hd, Hd.clone().add(fdir));
+  P.part(fa, (B) => {
+    limbPath(B, [E0.clone().lerp(Hd, -0.12), E0.clone().lerp(Hd, 0.35), E0.clone().lerp(Hd, 0.68)], (t) => [lerp(0.062, 0.074, t), lerp(0.062, 0.07, t), lerp(0.062, 0.086, t * t)], 8, 0.45, open);
+    // the dark inside the cuff, and the wrist coming out of it
+    const c = E0.clone().lerp(Hd, 0.55), u = V().crossVectors(AY, fdir).normalize(), v = V().crossVectors(fdir, u);
+    for (let k = 0; k < 8; k++) { const t0 = (k / 8) * TAU, t1 = ((k + 1) / 8) * TAU; B.tri(c, c.clone().addScaledVector(u, 0.066 * Math.cos(t0)).addScaledVector(v, 0.066 * Math.sin(t0)), c.clone().addScaledVector(u, 0.066 * Math.cos(t1)).addScaledVector(v, 0.066 * Math.sin(t1)), 0.02); }
+    limb(B, c, Hd, 0.027, 0.023, 0.028, 0.022, 6, 0.22, open);
+  });
+  P.part(hd, (B) => { // a closed fist, palm down, the rope through it from side to side; the fingers scored on its back
+    const fu = V().crossVectors(AX, fdir).normalize();
+    const rings = [[-0.052, 0.026, 0.02], [-0.034, 0.043, 0.032], [0.034, 0.043, 0.032], [0.052, 0.026, 0.02]].map(([x, ru, rv]) => ({ c: V(Hd.x + x, Hd.y, Hd.z), u: fdir, v: fu, rx: ru, rt: rv, rb: rv }));
+    loft(B, rings, 6, 0.3, { ex: 0.8, phase: Math.PI / 6 });
+    for (const x of [-0.018, 0, 0.018]) {
+      const at = (k, lift) => V(Hd.x + x, Hd.y, Hd.z).addScaledVector(fdir, k).addScaledVector(fu, lift);
+      ridgeLine(B, [at(-0.012, 0.0315), at(0.022, 0.0305), at(0.04, 0.013)], [fu, fu, fu.clone().lerp(fdir, 0.6).normalize()], 0.003, 0.0014, -0.5);
+    }
   });
   const hand = new THREE.Object3D(); hand.name = 'robot hand'; P.group.add(hand);
 
-  // ---- the cloak: rings from the shoulders to the hem, pushed by the legs, folded
-  const CR = 10, CS = 18, grid = Array.from({ length: CR * CS }, () => V());
-  const ringY = [1.52, 1.47, 1.38, 1.22, 1.02, 0.82, 0.62, 0.42, 0.22, 0.045];
-  const st = { sway: 0, twist: 0, phase: 0 };
+  const st = { sway: 0, twist: 0, phase: 0, shoulder: 0 };
   const cc = V(), tv = V();
+  // An ink stroke laid on a re-swept grid g (n points to a ring), down column j from ring i0 to ring i1: a drawn
+  // fold, widest in the middle and running out to nothing, like the long strokes on the cloak in the sketch.
+  const sT = V(), sO = V(), sP = [V(), V(), V(), V()];
+  const strokeEdge = (g, n, j, i, k, w, a, b) => {
+    const p = g[i * n + j];
+    sT.subVectors(g[i * n + (j + 1) % n], g[i * n + (j + n - 1) % n]).normalize();
+    sO.crossVectors(AY, sT).normalize(); // outward, level
+    const hw = w * (0.12 + 0.88 * Math.sin(Math.PI * k));
+    a.copy(p).addScaledVector(sO, 0.003).addScaledVector(sT, -hw); a.y += 0.0025;
+    b.copy(p).addScaledVector(sO, 0.003).addScaledVector(sT, hw); b.y += 0.0025;
+  };
+  function stroke(B, g, n, j, i0, i1, w) {
+    for (let i = i0; i < i1; i++) {
+      strokeEdge(g, n, j, i, (i - i0) / (i1 - i0), w, sP[0], sP[1]); strokeEdge(g, n, j, i + 1, (i + 1 - i0) / (i1 - i0), w, sP[3], sP[2]);
+      B.quad(sP[0], sP[1], sP[2], sP[3], -0.5);
+    }
+  }
+
+  // ---- the mantle: a short cape from the cowl over the shoulders to the elbows, re-swept so it rides the
+  // shoulders as they alternate, swings at its hem, and lifts where the lead arm comes out from under it.
+  // [height, half-width, front, back, squareness (< 1 = boxier: the frame under the cloth), fold]
+  const MS = 20, MR = [
+    [1.535, 0.1, 0.085, 0.1, 1, 0], [1.505, 0.185, 0.12, 0.145, 0.9, 0.006], [1.455, 0.264, 0.155, 0.175, 0.76, 0.012],
+    [1.36, 0.324, 0.195, 0.215, 0.8, 0.04], [1.207, 0.353, 0.222, 0.252, 0.9, 0.075], [1.175, 0.357, 0.226, 0.256, 0.9, 0.08], [1.2, 0.315, 0.19, 0.22, 0.9, 0.08]];
+  const MTINT = [0.54, 0.54, 0.52, 0.5, 0.12, 0.06]; // the hem is drawn; under it is dark
+  const mgrid = Array.from({ length: MR.length * MS }, () => V()), mPh = Array.from({ length: 7 }, () => rand() * TAU);
+  const MSTROKE = [[3, 3], [6, 2], [8, 3], [11, 2], [14, 2], [17, 3]]; // [column, from ring]: the folds that are drawn
+  const ARM_TH = 1.2; // where round the body the forearm comes out (0 = front, toward its right)
+  function mantleGeometry(B) {
+    const step = Math.sin(TAU * 2 * st.phase - 0.9);
+    for (let i = 0; i < MR.length; i++) {
+      const [y, rx, rf, rb, ex, fo] = MR[i], low = i >= 4 ? 1 : i === 3 ? 0.4 : 0;
+      for (let j = 0; j < MS; j++) {
+        const th = (j / MS) * TAU, s = Math.sin(th), c = Math.cos(th);
+        const sx = Math.sign(s) * Math.pow(Math.abs(s), ex), cz = Math.sign(c) * Math.pow(Math.abs(c), ex);
+        let dth = th - ARM_TH; if (dth > Math.PI) dth -= TAU;
+        const arm = Math.exp(-(dth * dth) / 0.22);
+        const fold = 1 + fo * Math.cos(7 * th + mPh[j % 7] * 0.5 + st.twist * 3) + 0.4 * fo * Math.sin(3 * th + mPh[0]) + 0.07 * arm * low;
+        const g = mgrid[i * MS + j];
+        g.set(sx * rx * fold, y, 0.03 - cz * (c >= 0 ? rf : rb) * fold);
+        if (i === 2) g.y += 0.016 * st.shoulder * s + 0.012 * s * s; // the shoulder joints hold the cloth up, and alternate
+        if (i === 3) g.y += 0.011 * st.shoulder * s;
+        if (low === 1) g.y += 0.015 * Math.sin(5 * th + mPh[1]) + 0.045 * arm;
+        follow(torso, g, g);
+        if (low > 0) { g.x += st.sway * 0.016 * low; g.z += 0.02 * low * step * (c < 0 ? 1 : 0.35); }
+      }
+    }
+    for (let i = 0; i < MR.length - 1; i++) for (let j = 0; j < MS; j++) {
+      const j1 = (j + 1) % MS;
+      B.quad(mgrid[i * MS + j], mgrid[(i + 1) * MS + j], mgrid[(i + 1) * MS + j1], mgrid[i * MS + j1], MTINT[i]);
+    }
+    follow(torso, tv.set(0, 1.5, 0.02), tv);
+    for (let j = 0; j < MS; j++) B.tri(tv, mgrid[j], mgrid[(j + 1) % MS], 0.15); // in shadow inside the cowl
+    for (const [j, i0] of MSTROKE) stroke(B, mgrid, MS, j, i0, 5, 0.007);
+  }
+
+  // ---- the robe: rings from under the mantle to the hem, pushed by the legs, folded
+  const CR = 7, CS = 16, grid = Array.from({ length: CR * CS }, () => V());
+  const ringY = [1.3, 1.08, 0.86, 0.64, 0.42, 0.2, 0.045];
   const legZ = (leg, y) => { const c = leg.cur; if (y >= c.K.y) return lerp(c.K.z, c.H.z, (y - c.K.y) / Math.max(1e-3, c.H.y - c.K.y)); if (y >= c.A.y) return lerp(c.A.z, c.K.z, (y - c.A.y) / Math.max(1e-3, c.K.y - c.A.y)); return c.A.z - 0.04; };
-  const legX = (leg, y) => leg.cur.A.x + (leg.cur.H.x - leg.cur.A.x) * clamp(y / RB.hip);
   const foldPh = Array.from({ length: 9 }, () => rand() * TAU);
-  function cloakGeometry(B) {
+  function robeGeometry(B) {
     for (let i = 0; i < CR; i++) {
-      const y = ringY[i], k = i / (CR - 1); // 0 shoulders .. 1 hem
-      follow(torso, cc.set(0, Math.min(y, 1.47), 0.03), cc); cc.y = y;
-      const kk = clamp((y - 0.045) / (1.38 - 0.045));
-      let rx = i === 0 ? 0.15 : i === 1 ? 0.25 : lerp(0.37, 0.275, Math.pow(kk, 1.2));
-      let rf = i === 0 ? 0.1 : i === 1 ? 0.13 : lerp(0.24, 0.14, kk), rb = i === 0 ? 0.12 : i === 1 ? 0.15 : lerp(0.26, 0.17, kk);
+      const y = ringY[i], k = i / (CR - 1); // 0 under the mantle .. 1 hem
+      follow(torso, cc.set(0, y, 0.03), cc); cc.y = y;
+      const kk = clamp((y - 0.045) / (1.08 - 0.045));
+      let rx = i === 0 ? 0.235 : lerp(0.35, 0.25, Math.pow(kk, 1.2));
+      let rf = i === 0 ? 0.15 : lerp(0.24, 0.155, kk), rb = i === 0 ? 0.17 : lerp(0.26, 0.175, kk);
       if (y < RB.hip + 0.05) { // below the hips the legs shape it
         let zmin = Infinity, zmax = -Infinity;
         for (const leg of legs) { const z = legZ(leg, y); zmin = Math.min(zmin, z); zmax = Math.max(zmax, z); }
@@ -682,34 +819,30 @@ export function makeRobot({ seed = 11 } = {}) {
         rb += k * k * (0.05 + 0.035 * Math.sin(TAU * 2 * st.phase - 0.6));
         cc.x += st.sway * 0.05 * k;
       }
-      // the right side lifts a little with the raised arm
       for (let j = 0; j < CS; j++) {
         const th = (j / CS) * TAU, s = Math.sin(th), c = Math.cos(th); // th=0 faces front (-z), s>0 is +x
-        const fold = 1 + (0.03 + 0.09 * k) * Math.cos(8 * th + foldPh[j % 9] * 0.3 + st.twist * 2 * k) + 0.04 * k * Math.sin(3 * th + foldPh[0]);
-        const r = c >= 0 ? rf : rb;
+        const fold = 1 + (0.02 + 0.1 * k) * Math.cos(8 * th + foldPh[j % 9] * 0.3 + st.twist * 2 * k) + 0.04 * k * Math.sin(3 * th + foldPh[0]);
         const g = grid[i * CS + j];
-        g.set(cc.x + s * rx * fold, y, cc.z - c * r * fold);
+        g.set(cc.x + s * rx * fold, y, cc.z - c * (c >= 0 ? rf : rb) * fold);
         if (i === CR - 1) g.y = 0.045 + 0.03 * (1 + Math.sin(5 * th + foldPh[1] + st.phase * TAU)) * 0.5 + (c > 0.3 ? 0.05 * c : 0); // the hem lifts in front where the knee pushes
-        if (i === 0 && s > 0.3) g.y += 0.02 * s;
       }
     }
-    // the side is +x for th in (0, pi): order ring points so faces point outward
     for (let i = 0; i < CR - 1; i++) for (let j = 0; j < CS; j++) {
       const j1 = (j + 1) % CS;
-      B.quad(grid[i * CS + j], grid[(i + 1) * CS + j], grid[(i + 1) * CS + j1], grid[i * CS + j1], 0.5);
+      B.quad(grid[i * CS + j], grid[(i + 1) * CS + j], grid[(i + 1) * CS + j1], grid[i * CS + j1], i === 0 ? 0.3 : 0.46); // in the mantle's shadow at the top
     }
-    // shoulders: close the top round the neck
-    follow(torso, tv.set(0, 1.5, 0.02), tv);
-    for (let j = 0; j < CS; j++) B.tri(tv, grid[j], grid[(j + 1) % CS], 0.5);
+    for (const j of [3, 5, 7, 10, 13]) stroke(B, grid, CS, j, 1, CR - 1, 0.006);
   }
 
-  const tA = V(), tB = V(), tC = V(), bendK = V(0, 0, -1), bendE = V(0.55, -0.45, -0.2).normalize(), hT = V();
+  const tA = V(), tB = V(), tC = V(), bendK = V(0, 0, -1), bendE = V(0.4, -0.15, 0.9).normalize(), hT = V();
+  const l1 = S0.distanceTo(E0), l2 = E0.distanceTo(Hd);
   function pose({ phase = 0, headTurn = 0, slow = 0 } = {}) {
     phase = frac(phase); st.phase = phase;
     const D = 0.62, A = (ROBOT_STRIDE * D) / 2 * (1 - 0.45 * slow);
     pelvis.p.set(0, RB.hip - 0.012 + (0.016 - 0.008 * slow) * Math.cos(TAU * 2 * (phase - 0.18)), 0);
     st.sway = Math.sin(TAU * (phase - 0.1));
     st.twist = 0.06 * Math.sin(TAU * phase);
+    st.shoulder = Math.sin(TAU * (phase - 0.05)) * (1 - 0.4 * slow);
     pelvis.q.setFromEuler(_eu.set(0, st.twist, 0.025 * st.sway));
     follow(pelvis, torso.pivot, torso.p);
     torso.q.setFromEuler(_eu.set(-0.08 + 0.015 * Math.cos(TAU * 2 * (phase - 0.25)), -st.twist * 1.6, -0.03 * st.sway)).premultiply(pelvis.q);
@@ -724,20 +857,22 @@ export function makeRobot({ seed = 11 } = {}) {
       P.aim(leg.th, leg.cur.H, leg.cur.K); P.aim(leg.sh, leg.cur.K, leg.cur.A);
       leg.ft.p.copy(leg.cur.A); leg.ft.q.setFromAxisAngle(AX, footA);
     }
-    // the arm: the hand stays out and back, bobbing a little with the steps
+    // the arm: the fist rides at the waist, carried with the body, giving a little to the horse's nod
     follow(torso, S0, tA);
-    follow(torso, hT.set(Hd.x, Hd.y + 0.012 * Math.sin(TAU * 2 * phase), Hd.z), tC);
-    const l1 = S0.distanceTo(E0), l2 = E0.distanceTo(Hd);
+    follow(torso, hT.set(Hd.x, Hd.y + 0.01 * Math.sin(TAU * 2 * phase), Hd.z), tC);
     ik2(tA, tC, l1, l2, bendE, tB, tC);
     P.aim(up, tA, tB); P.aim(fa, tB, tC);
     hd.p.copy(tC); hd.q.copy(fa.q);
+    // the head: carried level and straight down the path. The yaw undoes the body's twist; what is left is the
+    // small bob of a walk. It never looks up or round unless headTurn is given.
     follow(torso, head.pivot, head.p);
-    head.q.setFromEuler(_eu.set(-0.03 + 0.025 * Math.cos(TAU * 2 * phase - 0.5), headTurn + st.twist * 1.4, -0.015 * st.sway)).premultiply(torso.q);
+    head.q.setFromEuler(_eu.set(0.035 + 0.01 * Math.cos(TAU * 2 * phase - 0.5), headTurn + st.twist * 0.55, 0.004 * st.sway)).premultiply(torso.q);
     attach(hand, hd, Hd);
     P.update();
   }
   pose({});
-  P.dyn(cloakGeometry);
+  P.dyn(mantleGeometry);
+  P.dyn(robeGeometry);
   P.finish();
   pose({});
   return { group: P.group, pose, hand, puppet: P, get triangles() { return P.triangles; } };
@@ -745,33 +880,40 @@ export function makeRobot({ seed = 11 } = {}) {
 
 // ================================================================== THE ROPE
 /**
- * makeRope() -> { group, set(fromWorld, toWorld, slack), triangles }
- * A thin lead rope from `from` (the hand) to `to` (the halter), sagging `slack` metres at the middle,
- * with a short loose end hanging from the hand. Put the group anywhere; set() takes world positions.
+ * makeRope() -> { group, set(fromWorld, toWorld, slack, swing), triangles }
+ * A thin lead rope from `from` (the hand) to `to` (the halter), sagging `slack` metres at the middle, with the
+ * spare length hanging from the hand in a loop `tail` metres deep. swing (metres, optional) carries the bottom
+ * of the loop fore or aft. Put the group anywhere; set() takes world positions.
  */
-export function makeRope({ tail = 0.42, radius = 0.009 } = {}) {
+export function makeRope({ tail = 0.3, radius = 0.009 } = {}) {
   const P = new Puppet('lead rope', { tone: 0.1, center: V(), radius: 1 });
-  const N = 18, NT = 6, pts = Array.from({ length: N + 1 }, () => V()), tpts = Array.from({ length: NT + 1 }, () => V());
+  const N = 14, NT = 12, pts = Array.from({ length: N + 1 }, () => V()), tpts = Array.from({ length: NT + 1 }, () => V());
   const rings = [], trings = [];
-  const a = V(), b = V(), sec = [radius, radius], ropeOpts = { capA: false, capB: false }, endOpts = { capA: false, capB: true };
-  const ropeSize = () => { sec[0] = sec[1] = radius; return sec; }, endSize = (t) => { sec[0] = radius; sec[1] = radius * (1 - 0.3 * t); return sec; };
+  const a = V(), b = V(), h = V(), side = V(), sec = [radius, radius], ropeOpts = { capA: false, capB: false };
+  const ropeSize = () => { sec[0] = sec[1] = radius; return sec; };
   function geometry(B) {
     loft(B, ringsAlong(pts, ropeSize, AY, rings), 4, 0.3, ropeOpts);
-    loft(B, ringsAlong(tpts, endSize, AX, trings), 4, 0.3, endOpts);
+    loft(B, ringsAlong(tpts, ropeSize, h, trings), 4, 0.3, ropeOpts);
   }
   function layout() {
     const sag = st.slack;
     for (let i = 0; i <= N; i++) { const s = i / N; pts[i].copy(a).lerp(b, s); pts[i].y -= sag * 4 * s * (1 - s); }
-    // the spare end falls from the fist in a soft hook
-    for (let i = 0; i <= NT; i++) { const s = i / NT; tpts[i].copy(a).add(_t1.set(-0.03 * Math.sin(s * 2), -tail * s, -0.05 * s * s)); }
+    // the spare length: down from under the fist in a loop and back up to it
+    h.set(b.x - a.x, 0, b.z - a.z); if (h.lengthSq() < 1e-8) h.set(1, 0, 0); h.normalize();
+    side.set(-h.z, 0, h.x);
+    for (let i = 0; i <= NT; i++) {
+      const s = i / NT, drop = 0.5 - 0.5 * Math.cos(TAU * s), w = Math.sin(TAU * s);
+      tpts[i].copy(a).addScaledVector(h, 0.015 + 0.03 * drop).addScaledVector(side, 0.045 * w + st.swing * drop);
+      tpts[i].y -= tail * drop + 0.012;
+    }
   }
-  const st = { slack: 0.2 };
+  const st = { slack: 0.2, swing: 0 };
   a.set(0, 1, 0); b.set(0, 1, 1); layout();
   P.dyn(geometry); P.finish();
-  const set = (from, to, slack = 0.2) => {
+  const set = (from, to, slack = 0.2, swing = 0) => {
     P.group.updateMatrixWorld();
     a.copy(from); b.copy(to); P.group.worldToLocal(a); P.group.worldToLocal(b);
-    st.slack = slack; layout();
+    st.slack = slack; st.swing = swing; layout();
     P.mesh.geometry.boundingSphere.center.copy(a).lerp(b, 0.5); P.mesh.geometry.boundingSphere.radius = a.distanceTo(b) / 2 + slack + tail + 0.1;
     P.update();
   };
@@ -858,9 +1000,10 @@ export function makeRider({ seed = 5 } = {}) {
 }
 
 // ================================================================== THE PARTY
-// Where the robot walks relative to the horse's origin: three metres ahead of the horse's head, a little left.
-export const ROBOT_OFFSET = V(-0.8, 0, -4.75);
-export const ROPE_SLACK = 0.28;
+// Where the robot walks relative to the horse's origin: on the near (left) side at the horse's neck, close in,
+// its head about a metre ahead of the saddle, so the rider finds it by looking down and to the left.
+export const ROBOT_OFFSET = V(-0.95, 0, -1.02);
+export const ROPE_SLACK = 0.1;
 
 function party(ridden) {
   const group = new THREE.Group(); group.name = ridden ? 'party' : 'mount party';
@@ -878,7 +1021,7 @@ function party(ridden) {
     if (rider) rider.pose({ headYaw: riderYaw, headPitch: riderPitch, sway: Math.sin(TAU * 2 * (phase - 0.1)) });
     group.updateMatrixWorld(true);
     robot.hand.getWorldPosition(pa); horse.leadPoint.getWorldPosition(pb);
-    rope.set(pa, pb, ROPE_SLACK * (1 - 0.4 * robotSlow));
+    rope.set(pa, pb, ROPE_SLACK * (1 - 0.4 * robotSlow), 0.03 * Math.sin(TAU * 2 * phase - 1.2) * (1 - 0.5 * robotSlow));
   }
   pose({});
   return { group, pose, horse, robot, rope, rider, seat: horse.seat, rigFloor: horse.rigFloor, leadPoint: horse.leadPoint,
@@ -887,7 +1030,7 @@ function party(ridden) {
 /**
  * makeParty() -> { group, pose({ phase, headDip, riderYaw, riderPitch, robotSlow, breath }), horse, robot, rope, rider, seat }
  * A robot leading a ridden horse. Origin = the horse's origin (on the ground under its middle), facing -Z;
- * the robot walks at ROBOT_OFFSET. phase is the horse's stride phase; the robot keeps step.
+ * the robot walks beside its neck at ROBOT_OFFSET, the lead short in its right hand. phase is the horse's stride phase; the robot keeps step.
  */
 export function makeParty() { return party(true); }
 /**
@@ -1269,11 +1412,18 @@ export function lineup(world) {
   for (let k = 0; k < 4; k++) side(`fig-robot-side-${k}`, [0, 0.95, Z + 12], 4.5, 1.1, 10 + (k / 4) * hp, 35);
   S['fig-robot-back'] = { position: [0.9, 2.3, Z + 12 + 3.2], lookAt: [0, 1.3, Z + 12], time: 10, fov: 50 };
   S['fig-robot-front'] = { position: [-0.6, 1.6, Z + 12 - 3.5], lookAt: [0, 1.1, Z + 12], time: 10, fov: 45 };
+  // the head and shoulders, close: from where the rider's eye is, from straight above, and face on
+  S['fig-robot-above'] = { position: [-ROBOT_OFFSET.x, 2.35, Z + 12 - ROBOT_OFFSET.z - 0.17], lookAt: [0, 1.5, Z + 12 - 0.05], time: 10, fov: 30 };
+  S['fig-robot-above-b'] = { ...S['fig-robot-above'], time: 10 + hp / 2 };
+  S['fig-robot-crown'] = { position: [0.001, 3.1, Z + 12 + 0.3], lookAt: [0, 1.6, Z + 12], time: 10, fov: 30 };
+  S['fig-robot-face'] = { position: [0.5, 1.72, Z + 12 - 1.3], lookAt: [0, 1.66, Z + 12], time: 10, fov: 30 };
+  S['fig-robot-hand'] = { position: [1.0, 1.75, Z + 12 + 0.5], lookAt: [0.25, 1.1, Z + 12 - 0.1], time: 10, fov: 35 };
 
   // the party
   const pz = Z + 30;
   const partyA = makeParty(); add(partyA.group, 0, 0, pz);
-  for (let k = 0; k < 4; k++) side(`fig-party-side-${k}`, [-0.4, 1.0, pz - 2.4], 9, 1.4, 10 + (k / 4) * hp, 45);
+  for (let k = 0; k < 4; k++) side(`fig-party-side-${k}`, [-0.4, 1.0, pz - 0.4], 7, 1.4, 10 + (k / 4) * hp, 45);
+  for (let k = 0; k < 2; k++) side(`fig-party-near-${k}`, [-0.4, 1.0, pz - 0.4], -7, 1.4, 10 + (k / 2) * hp, 45); // from the robot's side
   S['fig-party-rider'] = { position: [2.3, 2.1, pz - 1.0], lookAt: [0, 1.95, pz], time: 10, fov: 45 };
   S['fig-party-rider-look'] = { position: [-2.4, 2.2, pz - 1.6], lookAt: [0, 2.0, pz - 0.1], time: 20, fov: 45 };
 
@@ -1285,7 +1435,12 @@ export function lineup(world) {
     S['fig-saddle'] = { position: e, lookAt: [e[0], e[1] - 0.75, e[2] - 1.6], time: 10 };
     S['fig-saddle-down'] = { position: e, lookAt: [e[0] + 0.1, e[1] - 1.3, e[2] - 1.3], time: 10.2 };
     S['fig-saddle-ahead'] = { position: e, lookAt: [e[0], e[1] - 0.2, e[2] - 3], time: 10.4 };
-    S['fig-saddle-left'] = { position: e, lookAt: [e[0] - 1.2, e[1] - 0.9, e[2] - 0.6], time: 10.4 };
+    // down and to the left, at the one who leads: the glance, then closer on the head, then on the hand and the lead
+    for (let k = 0; k < 4; k++) S[`fig-saddle-left-${k}`] = { position: e, lookAt: [e[0] - 0.72, e[1] - 0.95, e[2] - 0.95], time: 10 + (k / 4) * hp };
+    S['fig-saddle-left'] = S['fig-saddle-left-1'];
+    S['fig-saddle-head'] = { position: e, lookAt: [mx + ROBOT_OFFSET.x, 1.62, mz + ROBOT_OFFSET.z], time: 10.4, fov: 30 };
+    S['fig-saddle-hand'] = { position: e, lookAt: [mx + ROBOT_OFFSET.x * 0.55, 1.0, mz + ROBOT_OFFSET.z - 0.2], time: 10.4, fov: 40 };
+    S['fig-saddle-wide'] = { position: e, lookAt: [e[0], e[1] - 0.1, e[2] - 3], time: 10.4, fov: 100 };
   }
 
   // the runner, the watcher, the hands
@@ -1321,6 +1476,8 @@ export function lineup(world) {
   S['fig-far-runner'] = { position: [FX + 100, 2.3, Z + 200 - 20], lookAt: [FX, 1.2, Z + 200], time: 10 };
   S['fig-far-watcher'] = { position: [FX + 10, 2.3, Z + 400 - 85], lookAt: [FX, 1.3, Z + 400], time: 10 };
   S['fig-far-party-tele'] = { ...S['fig-far-party'], fov: 12 };
+  S['fig-far-party-near'] = { position: [FX - 55, 2.3, Z + 18], lookAt: [FX, 1.3, Z - 1], time: 10 };       // from its robot's side, at the ride's distance
+  S['fig-far-party-off'] = { position: [FX + 55, 2.3, Z + 18], lookAt: [FX, 1.3, Z - 1], time: 10 };        // from the other side: the robot beyond the horse
   S['fig-far-runner-tele'] = { ...S['fig-far-runner'], fov: 10 };
   S['fig-far-watcher-tele'] = { ...S['fig-far-watcher'], fov: 10 };
   S['fig-far-tall'] = { position: [-40 + 110, 2.3, Z + 130 + 40], lookAt: [-40, 12, Z + 130], time: 10 };
