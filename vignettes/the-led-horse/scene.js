@@ -7,7 +7,7 @@
 // You ride. You sit down, and you are on the horse: its neck and lowered head
 // below you, the path open ahead. The robot that leads it walks close at your
 // left knee, beside the horse's neck, the lead short in its hand. You find it
-// by looking down: the bare round crown, the hood thrown back, the brow, and
+// by looking down: the long plated skull swept back to a point, a blade laid back from each temple, the hood thrown back, the brow, and
 // under the brow just the edge of a band where eyes might be. It looks straight
 // ahead. It never looks up. You do not steer. You look.
 //
