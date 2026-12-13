@@ -11,6 +11,7 @@
 //   check   scene-graph sanity: NaNs, empty geometry, shader and console errors
 //   perf    draw calls, triangles, programs, against a headset budget
 //   stereo  a side-by-side pair through an ArrayCamera, the way a headset renders
+//   test    runs the vignette's own scripted checks in world.tests (each returns { ok, detail })
 //   xr      presses "Enter in VR" against an emulated headset and checks frames are drawn
 
 import http from 'node:http';
@@ -27,9 +28,9 @@ catch { ({ chromium } = require('/opt/node-tools/node_modules/playwright')); }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
-const vignette = args.find((a) => !a.startsWith('--') && !['shots', 'fly', 'check', 'perf', 'stereo', 'xr'].includes(a));
+const vignette = args.find((a) => !a.startsWith('--') && !['shots', 'fly', 'check', 'perf', 'stereo', 'xr', 'test'].includes(a));
 if (!vignette) { console.error('usage: node tools/harness.mjs <vignette> [shots|fly|check|perf|stereo]'); process.exit(2); }
-const modes = args.filter((a) => ['shots', 'fly', 'check', 'perf', 'stereo', 'xr'].includes(a));
+const modes = args.filter((a) => ['shots', 'fly', 'check', 'perf', 'stereo', 'xr', 'test'].includes(a));
 const run = (m) => modes.length === 0 || modes.includes(m);
 const opt = (k, d) => (args.find((a) => a.startsWith(`--${k}=`)) || '').split('=')[1] || d;
 const [W, H] = opt('size', '1280x720').split('x').map(Number);
@@ -224,6 +225,17 @@ if (run('check')) {
   if (!failed) console.log('  ok');
 } else if (consoleErrors.length) { for (const e of consoleErrors) fail(e); }
 
+if (run('test')) {
+  const names = await page.evaluate(() => Object.keys(window.__world.tests || {}));
+  if (names.length) console.log('test:');
+  for (const n of names) {
+    if (only.length && !only.includes(n)) continue;
+    const r = await page.evaluate((n) => { try { return window.__world.tests[n](); } catch (e) { return { ok: false, detail: String(e?.stack || e) }; } }, n);
+    console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${n.padEnd(14)} ${r.detail || ''}`);
+    if (!r.ok) failed = true;
+  }
+}
+
 if (run('xr')) {
   // Enter VR for real against an emulated headset (npm i iwer), through the same button a person presses.
   const iwer = path.join(ROOT, 'node_modules/iwer/build/iwer.min.js');
@@ -256,6 +268,23 @@ if (run('xr')) {
       if (held !== 'held') fail('could not take a thing by hand');
       if (kept !== 'kept') fail('releasing over the shoulder did not stow the thing');
       if (shelf < 1) fail('the pack did not show its contents');
+    }
+    // If the world is climbed: take the nearest hold with the right controller, pull down, and the body should rise.
+    if (await xp.evaluate(() => !!window.__world.climb)) {
+      const act = async (fn, ms) => { await xp.evaluate(fn); await xp.waitForTimeout(ms); };
+      await act(() => { const w = window.__world, c = w.climb, h = c.holds.find((h) => h.kind === 'rung') || c.holds[0];
+        const p = w.rig.worldToLocal(h.a.clone().lerp(h.b, 0.5)); window.__y0 = w.rig.position.y;
+        window.__xrd.position.set(0, 1.6, 0); window.__xrd.controllers.right.position.set(p.x, p.y, p.z); window.__hp = p; }, 800);
+      await act(() => window.__xrd.controllers.right.updateButtonValue('squeeze', 1), 600);
+      const held = await xp.evaluate(() => window.__world.climb.state);
+      await act(() => { const p = window.__hp; window.__xrd.controllers.right.position.set(p.x, p.y - 0.5, p.z); }, 600);
+      const rose = await xp.evaluate(() => window.__world.rig.position.y - window.__y0);
+      await act(() => window.__xrd.controllers.right.updateButtonValue('squeeze', 0), 1500);
+      const after = await xp.evaluate(() => window.__world.climb.state);
+      console.log(`xr: climb: squeeze on a rung -> ${held}; pull down 0.5 m -> body rose ${rose.toFixed(2)} m; let go -> ${after}`);
+      if (held !== 'hanging') fail('a controller squeeze on a hold did not take it');
+      if (Math.abs(rose - 0.5) > 0.08) fail('pulling down did not lift the body by the same amount');
+      if (after !== 'standing') fail('letting go near the ground did not land');
     }
     await xp.evaluate(() => window.__world.renderer.xr.getSession()?.end());
     await xp.waitForTimeout(500);
